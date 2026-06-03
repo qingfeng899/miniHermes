@@ -134,7 +134,7 @@ public final class Constants {
     public static Path getHermesHome() {
         String envHome = System.getenv("HERMES_HOME");
         if (envHome != null && !envHome.isEmpty()) {
-            return Paths.get(envHome);
+            return Paths.get(envHome, DEFAULT_HERMES_HOME);
         }
         return Paths.get(System.getProperty("user.home"), DEFAULT_HERMES_HOME);
     }
