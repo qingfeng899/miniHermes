@@ -1,0 +1,163 @@
+package com.skcto.hermes.tool;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.skcto.hermes.bean.ToolEntry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.*;
+
+/**
+ * 工具注册表 — 管理 Agent 可用的所有工具
+ *
+ * <p>饿汉式单例，通过 {@link #getInstance()} 获取唯一实例。
+ *
+ * <p>主要方法：
+ * <ul>
+ *   <li>{@link #registerTool(ToolEntry)} — 注册工具</li>
+ *   <li>{@link #dispatch(String, Map)} — 根据工具名执行工具</li>
+ *   <li>{@link #getDefinitions(Set)} — 暴露工具给 LLM</li>
+ *   <li>{@link #toolResult(Object)} / {@link #toolError(String)} — 序列化工具执行结果</li>
+ * </ul>
+ */
+public class ToolRegistry {
+
+    private static final Logger logger = LoggerFactory.getLogger(ToolRegistry.class);
+    private static final ObjectMapper mapper = new ObjectMapper();
+
+    private static ToolRegistry instance = new ToolRegistry();
+
+    //存储已经注册的工具
+    private final Map<String, ToolEntry>  tools = new HashMap<>();
+
+    private ToolRegistry() {
+        // 私有构造函数，防止外部实例化
+    }
+
+    /**
+     * 获取单例实例
+     *
+     * @return 全局唯一的 ToolRegistry 实例
+     */
+    public static ToolRegistry getInstance() {
+        return instance;
+    }
+
+    /**
+     * 注册工具到注册表，
+     *
+     *注册后可通过 {@link #dispatch(String, Map)} 调用。
+     *<p>若同名工具已存在，会覆盖并记录警告日志<p/>
+     *
+     * @param toolEntry 工具定义（包含名称、描述、参数 schema、执行函数）
+     */
+    public void registerTool(ToolEntry toolEntry) {
+
+        String toolEntryName = toolEntry.getName();
+
+        if (tools.containsKey(toolEntryName)) {
+            logger.warn("工具 {} 已经注册，覆盖原有注册", toolEntryName);
+        }
+        tools.put(toolEntryName, toolEntry);
+        logger.info("工具 {} 注册成功", toolEntryName);
+    }
+
+    /**
+     * 获取所有已注册工具的名称列表，
+     *
+     * 用于构建发送给 LLM 的工具列表（OpenAI function calling 格式）。
+     *
+     * @return 工具名称列表（返回新列表，修改不影响内部状态）
+     */
+    public List<String> getAllToolNames() {
+        return new ArrayList<>(tools.keySet());
+    }
+
+    /**
+     * 工具执行结果序列化为 JSON 字符串
+     *
+     * <p>工具内部调用此方法，将执行结果（任意 Java 对象）转为 JSON<p/>
+     * 作为 "tool" role的 content 返回给 LLM。
+     *
+     * @param data 工具执行结果（Map、POJO 等任意对象）
+     * @return JSON 字符串，序列化失败时返回错误 JSON
+     */
+    public static String toolResult(Object data){
+        try {
+            return mapper.writeValueAsString(data);
+        } catch (JsonProcessingException e) {
+            return "{\"error\":\"Failed to serialize result\"}";
+        }
+    }
+
+    /**
+     * 构造工具执行失败的错误 JSON，让 LLM 知道工具调用失败及原因。
+     *
+     * @param message 错误描述
+     * @return 错误 JSON 字符串
+     */
+    public static String toolError(String message){
+        try {
+            return mapper.writeValueAsString(Map.of("error",message));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * 根据工具名查找并执行工具，
+     *
+     * Agent 收到 LLM 的 tool_calls 后，调用此方法执行对应工具。
+     * <ul>
+     *   <li>根据 toolName 从注册表中查找 {@link ToolEntry}</li>
+     *   <li>执行结果序列化为 JSON（{@link #toolResult(Object)}）</li>
+     * </ul>
+     *
+     * @param toolName   工具名称（对应 LLM 返回的 function.name）
+     * @param toolParams 工具参数（对应 LLM 返回的 function.arguments 解析后的 Map）
+     * @return 工具执行结果的 JSON 字符串
+     */
+    public String dispatch(String toolName, Map<String, Object> toolParams) {
+        ToolEntry toolEntry = tools.get(toolName);
+        if (toolEntry == null) {
+            return toolError("没找到 "+ toolName +"工具");
+        }
+        return toolEntry.getHandler().apply(toolParams);
+    }
+
+    /**
+     * 根据工具名集合，生成 OpenAI function calling 格式的工具定义列表
+     *
+     * <pre>{@code
+     * [
+     *   {
+     *     "type": "function",
+     *     "function": {
+     *       "name": "工具名",
+     *       "description": "工具用途说明",
+     *       "parameters": { JSON Schema 参数定义 }
+     *     }
+     *   }
+     * ]
+     * }</pre>
+     *
+     * @param toolNames 工具名集合Set
+     * @return 工具定义列表（Map 格式，可直接序列化为 JSON）
+     */
+    public List<Map<String, Object>> getDefinitions(Set<String> toolNames) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (String name : toolNames.stream().sorted().toList()){
+            ToolEntry toolEntry = tools.get(name);
+            Map<String, Object> functionMap = new HashMap<>();
+            functionMap.put("type", "function");
+
+            Map<String, Object> schemaWithName = new HashMap<>(toolEntry.getSchema());
+            schemaWithName.put("name", name);
+
+            functionMap.put("function", schemaWithName);
+            result.add(functionMap);
+        }
+        return result;
+    }
+}

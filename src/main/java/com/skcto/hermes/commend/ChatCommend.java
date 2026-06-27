@@ -1,5 +1,7 @@
 package com.skcto.hermes;
 
+import com.skcto.hermes.config.HermesConfig;
+import com.skcto.hermes.http.ModelClient;
 import picocli.CommandLine;
 
 import java.util.concurrent.Callable;
@@ -12,6 +14,11 @@ public class ChatCommend implements Callable<Integer> {
     @Override
     public Integer call(){
         try {
+            //配置
+            HermesConfig hermesConfig = HermesConfig.load();
+            ModelClient client = new ModelClient(hermesConfig);
+
+
             return 0;
         } catch (Exception e) {
             System.err.println(STR."Failed to start chat: \{e.getMessage()}");
