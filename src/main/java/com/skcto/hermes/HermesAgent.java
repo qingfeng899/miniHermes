@@ -1,9 +1,8 @@
 package com.skcto.hermes;
 
-import com.skcto.hermes.config.HermesConfig;
+import com.skcto.hermes.commend.ChatCommend;
 import picocli.CommandLine;
 
-import java.io.IOException;
 import java.util.concurrent.Callable;
 
 

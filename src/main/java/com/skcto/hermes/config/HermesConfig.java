@@ -32,6 +32,7 @@ import java.util.Map;
  * </ul>
  *
  * <h3>使用方式</h3>
+ *静态方法load
  * <pre>{@code
  *   HermesConfig config = HermesConfig.load();
  *   String key   = config.getApiKey();

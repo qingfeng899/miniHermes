@@ -9,17 +9,32 @@ import org.slf4j.LoggerFactory;
 import java.util.*;
 
 /**
- * 工具注册表 — 管理 Agent 可用的所有工具
- *
- * <p>饿汉式单例，通过 {@link #getInstance()} 获取唯一实例。
- *
- * <p>主要方法：
- * <ul>
- *   <li>{@link #registerTool(ToolEntry)} — 注册工具</li>
- *   <li>{@link #dispatch(String, Map)} — 根据工具名执行工具</li>
- *   <li>{@link #getDefinitions(Set)} — 暴露工具给 LLM</li>
- *   <li>{@link #toolResult(Object)} / {@link #toolError(String)} — 序列化工具执行结果</li>
+ * 工具注册表 — 管理 Agent 可用的所有工具（Tool）
+ * <ul>设计模式：饿汉式单例
+ *   <p>整个应用只有一个 ToolRegistry 实例 — 工具注册信息必须全局共享</p>
+ *   <p>饿汉式 — 类加载时就创建实例，线程安全，无需加锁</p>
+ *   <p>通过 {@link #getInstance()} 获取唯一实例</p>
  * </ul>
+ *
+ * <p>字段设计</p>
+ * <ul>
+ *   <li>{@code tools} — 实例字段，存储已注册的工具。用 Map 结构，按工具名快速查找（O(1)）</li>
+ *   <li>{@code mapper} — 静态字段，ObjectMapper 是线程安全的，全局共享一个实例（避免重复创建）</li>
+ * </ul>
+ *
+ * <h3>使用示例</h3>
+ * <pre>{@code
+ *   // ① 获取单例并注册工具（通常在应用启动时执行）
+ *   ToolRegistry registry = ToolRegistry.getInstance();
+ *   registry.registerTool(new ToolEntry("search", ...));
+ *
+ *   // ② Agent 收到 LLM 的工具调用请求，通过 dispatch 执行
+ *   String result = ToolRegistry.getInstance().dispatch("search", params);
+ *
+ *   // ③ 工具内部，序列化为 JSON 返回给 LLM
+ *   String json = ToolRegistry.toolResult(Map.of("temperature", 25));
+ *   // → {"temperature":25}
+ * }</pre>
  */
 public class ToolRegistry {
 
