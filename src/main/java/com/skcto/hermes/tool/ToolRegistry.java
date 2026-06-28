@@ -67,7 +67,7 @@ public class ToolRegistry {
      *
      * @param toolEntry 工具定义（包含名称、描述、参数 schema、执行函数）
      */
-    public void registerTool(ToolEntry toolEntry) {
+    public void register(ToolEntry toolEntry) {
 
         String toolEntryName = toolEntry.getName();
 
@@ -92,8 +92,8 @@ public class ToolRegistry {
     /**
      * 工具执行结果序列化为 JSON 字符串
      *
-     * <p>工具内部调用此方法，将执行结果（任意 Java 对象）转为 JSON<p/>
-     * 作为 "tool" role的 content 返回给 LLM。
+     * <p>工具内部调用此方法，将执行结果（任意 Java 对象，尤指使用map封装成k:v类型的对象）转为 JSON<p/>
+     *
      *
      * @param data 工具执行结果（Map、POJO 等任意对象）
      * @return JSON 字符串，序列化失败时返回错误 JSON
@@ -142,7 +142,8 @@ public class ToolRegistry {
     }
 
     /**
-     * 根据工具名集合，生成 OpenAI function calling 格式的工具定义列表
+     * 注册的工具暴露给大模型
+     *<p>根据工具名集合，生成 OpenAI function calling 格式的工具定义列表</p>
      *
      * <pre>{@code
      * [
