@@ -47,15 +47,17 @@ public class FileTool {
     /**
      * 读取文件内容
      *
-     * @param args 参数 Map，包含：
-     *             <ul>
-     *               <li>path（必填）— 文件路径</li>
-     *               <li>offset（可选）— 起始行号，从 1 开始，默认 1</li>
-     *               <li>limit（可选）— 读取行数，默认 1000</li>
-     *             </ul>
+     * @param args 格式化参数：
+     * <pre>{@code
+     * {
+     *   "path": "/path/to/file",
+     *   "offset": 1,
+     *   "limit": 1000
+     * }
+     * }</pre>
      * @return JSON 格式的操作结果
      */
-    public static String readFile(Map<String, Object> args) {
+    private static String readFile(Map<String, Object> args) {
         String pathStr = (String) args.get("path");
 
         // 类型安全检查
@@ -111,15 +113,17 @@ public class FileTool {
     /**
      * 写入文件内容
      *
-     * @param args 参数 Map，包含：
-     *             <ul>
-     *               <li>path（必填）— 文件路径</li>
-     *               <li>content（必填）— 写入内容</li>
-     *               <li>append（可选）— 是否追加模式，默认 false（覆盖）</li>
-     *             </ul>
+     * @param args 格式化参数：
+     * <pre>{@code
+     * {
+     *   "path": "/path/to/file",
+     *   "content": "要写入的内容",
+     *   "append": false
+     * }
+     * }</pre>
      * @return JSON 格式的操作结果
      */
-    public static String writeFile(Map<String, Object> args) {
+    private static String writeFile(Map<String, Object> args) {
         String pathStr = (String) args.get("path");
         String content = (String) args.get("content");
         boolean append = args.get("append") instanceof Boolean && (Boolean) args.get("append");
@@ -165,14 +169,16 @@ public class FileTool {
     /**
      * 按文件名模式搜索文件
      *
-     * @param args 参数 Map，包含：
-     *             <ul>
-     *               <li>pattern（必填）— 文件名 glob 模式（如 "*.java"）</li>
-     *               <li>path（可选）— 搜索根目录，默认当前目录</li>
-     *             </ul>
+     * @param args 格式化参数：
+     * <pre>{@code
+     * {
+     *   "pattern": "*.java",
+     *   "path": "/search/root"
+     * }
+     * }</pre>
      * @return JSON 格式的搜索结果
      */
-    public static String searchFiles(Map<String, Object> args) {
+    private static String searchFiles(Map<String, Object> args) {
         String pattern = (String) args.get("pattern");
         String pathStr = (String) args.getOrDefault("path", ".");
 
@@ -234,15 +240,17 @@ public class FileTool {
     /**
      * 按内容正则搜索文件
      *
-     * @param args 参数 Map，包含：
-     *             <ul>
-     *               <li>pattern（必填）— 正则表达式</li>
-     *               <li>path（必填）— 文件或目录路径</li>
-     *               <li>file_pattern（可选）— 文件名过滤模式，默认 "*"</li>
-     *             </ul>
+     * @param args 格式化参数：
+     * <pre>{@code
+     * {
+     *   "pattern": "regex.*pattern",
+     *   "path": "/search/path",
+     *   "file_pattern": "*.java"
+     * }
+     * }</pre>
      * @return JSON 格式的搜索结果
      */
-    public static String grepFiles(Map<String, Object> args) {
+    private static String grepFiles(Map<String, Object> args) {
         String pattern = (String) args.get("pattern");
         String pathStr = (String) args.get("path");
         String filePattern = (String) args.getOrDefault("file_pattern", "*");
@@ -350,7 +358,7 @@ public class FileTool {
     /**
      * 注册文件操作工具到 ToolRegistry
      *
-     * @param registry 工具注册表实例
+     * @param registry 工具注册表{@link ToolRegistry}的实例
      */
     public static void register(ToolRegistry registry) {
         // read_file

@@ -1,0 +1,1065 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hermes Agent · Java 对象转 JSON（Jackson）</title>
+<style>
+/* ═══════════════════════════════════════════════
+   THEME — 深夜终端风格，琥珀色高亮
+   ═══════════════════════════════════════════════ */
+:root {
+  --bg-deep: #0a0c10;
+  --bg-base: #0f1219;
+  --bg-surface: #161b25;
+  --bg-elevated: #1c2230;
+  --bg-code: #0d0f14;
+  --border-subtle: #1e2535;
+  --border-mid: #2a3245;
+  --text-primary: #c9d1d9;
+  --text-secondary: #7d8590;
+  --text-muted: #484f58;
+  --amber: #e09f3e;
+  --amber-dim: rgba(224, 159, 62, 0.12);
+  --amber-glow: rgba(224, 159, 62, 0.25);
+  --teal: #3fb9a0;
+  --teal-dim: rgba(63, 185, 160, 0.12);
+  --red: #f85149;
+  --red-dim: rgba(248, 81, 73, 0.12);
+  --blue: #58a6ff;
+  --blue-dim: rgba(88, 166, 255, 0.1);
+  --purple: #bc8cff;
+  --purple-dim: rgba(188, 140, 255, 0.1);
+  --sidebar-w: 272px;
+  --header-h: 52px;
+  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", "Source Code Pro", "Consolas", monospace;
+  --font-sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", "STSong", serif;
+}
+
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 80px; }
+body {
+  font-family: var(--font-sans);
+  background: var(--bg-deep);
+  color: var(--text-primary);
+  line-height: 1.75;
+  font-size: 15px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* HEADER */
+.header {
+  position: fixed; top: 0; left: 0; right: 0;
+  height: var(--header-h);
+  background: rgba(15, 18, 25, 0.85);
+  backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex; align-items: center;
+  padding: 0 20px; z-index: 200;
+}
+.header__burger {
+  display: none; background: none; border: none;
+  color: var(--text-primary); font-size: 20px; cursor: pointer;
+  padding: 4px 8px; margin-right: 12px; border-radius: 6px;
+}
+.header__burger:hover { background: var(--bg-elevated); }
+.header__brand {
+  font-family: var(--font-mono); font-size: 15px; font-weight: 700;
+  color: var(--text-primary); text-decoration: none; letter-spacing: -0.5px;
+}
+.header__brand em { font-style: normal; color: var(--amber); }
+.header__tag {
+  margin-left: auto; font-family: var(--font-mono); font-size: 11px;
+  color: var(--text-muted); background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle); padding: 3px 10px; border-radius: 20px;
+}
+
+/* SIDEBAR */
+.sidebar {
+  position: fixed; top: var(--header-h); left: 0; bottom: 0;
+  width: var(--sidebar-w); background: var(--bg-base);
+  border-right: 1px solid var(--border-subtle);
+  overflow-y: auto; padding: 24px 0; z-index: 100;
+  transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.sidebar::-webkit-scrollbar { width: 4px; }
+.sidebar::-webkit-scrollbar-track { background: transparent; }
+.sidebar::-webkit-scrollbar-thumb { background: var(--border-mid); border-radius: 4px; }
+.sidebar__group { margin-bottom: 20px; }
+.sidebar__label {
+  font-size: 10px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 1.2px; color: var(--text-muted);
+  padding: 0 20px; margin-bottom: 6px;
+}
+.sidebar__link {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 20px 6px 24px; color: var(--text-secondary);
+  text-decoration: none; font-size: 13.5px;
+  border-left: 2px solid transparent; transition: all 0.15s ease;
+  position: relative;
+}
+.sidebar__link:hover { color: var(--text-primary); background: var(--bg-surface); }
+.sidebar__link--active {
+  color: var(--amber); border-left-color: var(--amber); background: var(--amber-dim);
+}
+.sidebar__link--active::after {
+  content: ''; position: absolute; right: 16px; top: 50%;
+  width: 5px; height: 5px; background: var(--amber);
+  border-radius: 50%; transform: translateY(-50%);
+}
+.sidebar__icon {
+  font-style: normal; font-size: 14px; width: 20px;
+  text-align: center; opacity: 0.7;
+}
+
+/* MAIN */
+.main {
+  margin-left: var(--sidebar-w); margin-top: var(--header-h);
+  padding: 48px 56px 100px; max-width: 900px;
+}
+
+/* HEADERS */
+h1 {
+  font-family: var(--font-serif); font-size: 30px; font-weight: 700;
+  line-height: 1.35; margin-bottom: 6px;
+}
+h1 .tag {
+  display: inline-block; font-family: var(--font-mono);
+  font-size: 11px; font-weight: 600; color: var(--teal);
+  background: var(--teal-dim); border: 1px solid rgba(63,185,160,0.2);
+  padding: 2px 8px; border-radius: 12px; vertical-align: middle; margin-left: 8px;
+}
+.section-lead {
+  color: var(--text-secondary); font-size: 15.5px;
+  margin-bottom: 36px; padding-bottom: 24px;
+  border-bottom: 1px solid var(--border-subtle); max-width: 640px;
+}
+h2 {
+  font-family: var(--font-serif); font-size: 22px; font-weight: 600;
+  margin-top: 56px; margin-bottom: 16px; padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+h3 { font-size: 17px; font-weight: 600; margin-top: 32px; margin-bottom: 12px; }
+h4 {
+  font-family: var(--font-mono); font-size: 13.5px; font-weight: 600;
+  margin-top: 24px; margin-bottom: 8px; color: var(--amber); letter-spacing: -0.3px;
+}
+p { margin-bottom: 14px; }
+p strong { color: var(--text-primary); font-weight: 600; }
+
+/* CALLOUT */
+.callout {
+  padding: 16px 20px; border-radius: 8px;
+  margin: 20px 0; border-left: 3px solid; font-size: 14px;
+}
+.callout--info { background: var(--blue-dim); border-color: var(--blue); }
+.callout--warn { background: var(--amber-dim); border-color: var(--amber); }
+.callout--success { background: var(--teal-dim); border-color: var(--teal); }
+.callout--danger { background: var(--red-dim); border-color: var(--red); }
+.callout__title {
+  font-weight: 700; font-size: 12.5px;
+  text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 6px;
+}
+.callout--info .callout__title { color: var(--blue); }
+.callout--warn .callout__title { color: var(--amber); }
+.callout--success .callout__title { color: var(--teal); }
+.callout--danger .callout__title { color: var(--red); }
+.callout p { margin-bottom: 0; color: var(--text-secondary); }
+
+/* CODE */
+code, pre {
+  font-family: var(--font-mono); font-size: 13px; line-height: 1.7;
+}
+p code, li code, td code {
+  background: var(--bg-code); border: 1px solid var(--border-subtle);
+  padding: 1px 6px; border-radius: 4px; font-size: 12.5px; color: var(--amber);
+}
+pre {
+  background: var(--bg-code); border: 1px solid var(--border-subtle);
+  border-radius: 10px; padding: 20px 22px; overflow-x: auto;
+  margin: 16px 0 24px; position: relative;
+}
+pre::before {
+  content: attr(data-label); position: absolute; top: 0; right: 0;
+  font-size: 10px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.8px; color: var(--text-muted);
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  border-left: 1px solid var(--border-subtle);
+  padding: 4px 12px; border-radius: 0 10px 0 8px;
+}
+pre::-webkit-scrollbar { height: 5px; }
+pre::-webkit-scrollbar-track { background: transparent; }
+pre::-webkit-scrollbar-thumb { background: var(--border-mid); border-radius: 5px; }
+
+.k { color: #ff7b72; } .t { color: #79c0ff; } .s { color: #a5d6ff; }
+.n { color: #79c0ff; } .c { color: #545d68; font-style: italic; }
+.a { color: #bc8cff; } .m { color: #d2a8ff; } .p { color: #ffa657; }
+.f { color: #7ee787; } .o { color: #c9d1d9; } .st { color: #8b949e; }
+
+/* CODE EXPLAIN */
+.code-block { margin: 28px 0; }
+.code-block__label {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.8px;
+  color: var(--text-muted); margin-bottom: 10px;
+  display: flex; align-items: center; gap: 8px;
+}
+.code-block__label::before {
+  content: ''; display: block; width: 8px; height: 8px;
+  background: var(--amber); border-radius: 2px; opacity: 0.7;
+}
+.code-block__note {
+  color: var(--text-secondary); font-size: 14px;
+  margin-top: -12px; margin-bottom: 20px;
+  padding: 10px 14px; background: var(--bg-surface);
+  border-radius: 0 0 10px 10px;
+  border: 1px solid var(--border-subtle); border-top: none;
+}
+
+/* TERMINAL */
+.terminal {
+  background: #080a0e; border: 1px solid var(--border-mid);
+  border-radius: 10px; margin: 20px 0 28px; overflow: hidden;
+}
+.terminal__bar {
+  background: var(--bg-elevated); padding: 8px 16px;
+  display: flex; align-items: center; gap: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.terminal__dot { width: 10px; height: 10px; border-radius: 50%; }
+.terminal__dot--red { background: #f85149; }
+.terminal__dot--yellow { background: #e09f3e; }
+.terminal__dot--green { background: #3fb9a0; }
+.terminal__title {
+  font-family: var(--font-mono); font-size: 11px;
+  color: var(--text-muted); margin-left: 8px;
+}
+.terminal__body {
+  padding: 16px 20px; font-family: var(--font-mono);
+  font-size: 13px; line-height: 1.8; color: var(--text-primary);
+  overflow-x: auto;
+}
+.terminal__prompt { color: var(--teal); }
+.terminal__dim { color: var(--text-muted); }
+.terminal__out { color: var(--text-secondary); }
+
+/* FLOW */
+.flow {
+  display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: center; gap: 0; padding: 28px 16px;
+  margin: 24px 0; background: var(--bg-surface);
+  border: 1px solid var(--border-subtle); border-radius: 10px;
+}
+.flow__step {
+  font-family: var(--font-mono); font-size: 12px; font-weight: 500;
+  padding: 8px 16px; border-radius: 6px; text-align: center; white-space: nowrap;
+}
+.flow__step--action {
+  background: var(--amber-dim); color: var(--amber);
+  border: 1px solid rgba(224,159,62,0.3);
+}
+.flow__step--check {
+  background: var(--purple-dim); color: var(--purple);
+  border: 1px solid rgba(188,140,255,0.3); border-radius: 20px;
+}
+.flow__step--done {
+  background: var(--teal-dim); color: var(--teal);
+  border: 1px solid rgba(63,185,160,0.3);
+}
+.flow__step--io {
+  background: var(--blue-dim); color: var(--blue);
+  border: 1px solid rgba(88,166,255,0.3);
+}
+.flow__step--data {
+  background: var(--red-dim); color: var(--red);
+  border: 1px solid rgba(248,81,73,0.3);
+}
+.flow__arrow {
+  color: var(--text-muted); font-size: 16px;
+  margin: 0 6px; user-select: none;
+}
+
+/* JSON PREVIEW */
+.json-preview {
+  background: var(--bg-code); border: 1px solid var(--border-subtle);
+  border-radius: 10px; padding: 20px 22px; margin: 16px 0;
+  font-family: var(--font-mono); font-size: 13px; line-height: 1.85;
+  overflow-x: auto; position: relative;
+}
+.json-preview::before {
+  content: attr(data-label); position: absolute; top: 0; right: 0;
+  font-size: 10px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.8px; color: var(--text-muted);
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  border-left: 1px solid var(--border-subtle);
+  padding: 4px 12px; border-radius: 0 10px 0 8px;
+}
+.json-key { color: #7ee787; }
+.json-str { color: #a5d6ff; }
+.json-num { color: #ffa657; }
+.json-bool { color: #ff7b72; }
+.json-null { color: #8b949e; }
+.json-punct { color: var(--text-muted); }
+
+/* CARD GRID */
+.card-grid {
+  display: grid; grid-template-columns: 1fr 1fr 1fr;
+  gap: 16px; margin: 20px 0;
+}
+.card {
+  background: var(--bg-surface); border: 1px solid var(--border-subtle);
+  border-radius: 10px; padding: 20px; position: relative; overflow: hidden;
+}
+.card::before {
+  content: ''; position: absolute; top: 0; left: 0; right: 0;
+  height: 2px;
+}
+.card--amber::before { background: var(--amber); }
+.card--teal::before { background: var(--teal); }
+.card--purple::before { background: var(--purple); }
+.card__title {
+  font-family: var(--font-mono); font-size: 14px;
+  font-weight: 700; margin-bottom: 6px;
+}
+.card--amber .card__title { color: var(--amber); }
+.card--teal .card__title { color: var(--teal); }
+.card--purple .card__title { color: var(--purple); }
+.card__desc { font-size: 13px; color: var(--text-secondary); margin-bottom: 10px; }
+.card__code {
+  font-family: var(--font-mono); font-size: 12px;
+  color: var(--text-secondary); background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  padding: 8px 12px; border-radius: 6px;
+}
+
+/* MAP TABLE */
+.map-table {
+  width: 100%; border-collapse: collapse; margin: 20px 0;
+  font-size: 13px;
+}
+.map-table th {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.5px;
+  color: var(--text-muted); padding: 8px 14px;
+  border-bottom: 1px solid var(--border-mid); text-align: left;
+}
+.map-table td {
+  padding: 10px 14px; border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+.map-table .java-col {
+  font-family: var(--font-mono); font-size: 12.5px; color: var(--blue);
+}
+.map-table .json-col {
+  font-family: var(--font-mono); font-size: 12.5px; color: var(--teal);
+}
+.map-table .arrow-col {
+  color: var(--text-muted); text-align: center; width: 40px;
+}
+
+ul, ol { padding-left: 22px; margin-bottom: 16px; }
+li { margin-bottom: 6px; color: var(--text-secondary); }
+li strong { color: var(--text-primary); }
+
+/* APPROACH BOX */
+.approach-box {
+  background: var(--bg-surface); border: 1px solid var(--border-subtle);
+  border-radius: 12px; padding: 24px 28px; margin: 24px 0;
+}
+.approach-box__header {
+  display: flex; align-items: center; gap: 12px; margin-bottom: 14px;
+}
+.approach-box__badge {
+  font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 1px;
+  padding: 3px 10px; border-radius: 20px;
+}
+.approach-box__badge--auto {
+  background: var(--teal-dim); color: var(--teal);
+  border: 1px solid rgba(63,185,160,0.3);
+}
+.approach-box__badge--manual {
+  background: var(--amber-dim); color: var(--amber);
+  border: 1px solid rgba(224,159,62,0.3);
+}
+.approach-box__badge--final {
+  background: var(--purple-dim); color: var(--purple);
+  border: 1px solid rgba(188,140,255,0.3);
+}
+.approach-box__title {
+  font-family: var(--font-serif); font-size: 17px; font-weight: 600;
+}
+
+/* MOBILE */
+@media (max-width: 800px) {
+  .header__burger { display: block; }
+  .sidebar { transform: translateX(-100%); }
+  .sidebar--open { transform: translateX(0); }
+  .main { margin-left: 0; padding: 32px 20px 80px; }
+  h1 { font-size: 24px; }
+  h2 { font-size: 19px; }
+  .card-grid { grid-template-columns: 1fr; }
+  .flow { flex-direction: column; gap: 4px; }
+  .flow__arrow { transform: rotate(90deg); margin: 4px 0; }
+}
+</style>
+</head>
+<body>
+
+<!-- ═══ HEADER ═══ -->
+<header class="header">
+  <button class="header__burger" onclick="document.querySelector('.sidebar').classList.toggle('sidebar--open')" aria-label="Toggle menu">&#9776;</button>
+  <a class="header__brand" href="#"><em>hermes</em>/jackson-json</a>
+  <span class="header__tag">04 / Java → JSON</span>
+</header>
+
+<!-- ═══ SIDEBAR ═══ -->
+<nav class="sidebar">
+  <div class="sidebar__group">
+    <div class="sidebar__label">Background</div>
+    <a class="sidebar__link sidebar__link--active" href="#why-json">
+      <i class="sidebar__icon">&#9670;</i> 为什么需要序列化
+    </a>
+    <a class="sidebar__link" href="#jackson-intro">
+      <i class="sidebar__icon">&#9671;</i> Jackson 是什么
+    </a>
+  </div>
+  <div class="sidebar__group">
+    <div class="sidebar__label">Core API</div>
+    <a class="sidebar__link" href="#objectmapper">
+      <i class="sidebar__icon">&#9670;</i> ObjectMapper
+    </a>
+    <a class="sidebar__link" href="#jsonnode">
+      <i class="sidebar__icon">&#9670;</i> JsonNode / ObjectNode
+    </a>
+    <a class="sidebar__link" href="#annotation">
+      <i class="sidebar__icon">@</i> @JsonProperty
+    </a>
+  </div>
+  <div class="sidebar__group">
+    <div class="sidebar__label">Three Approaches</div>
+    <a class="sidebar__link" href="#approach-manual">
+      <i class="sidebar__icon">①</i> 手动构建 ObjectNode
+    </a>
+    <a class="sidebar__link" href="#approach-auto">
+      <i class="sidebar__icon">②</i> 自动 valueToTree
+    </a>
+    <a class="sidebar__link" href="#approach-string">
+      <i class="sidebar__icon">③</i> 最终序列化字符串
+    </a>
+  </div>
+  <div class="sidebar__group">
+    <div class="sidebar__label">Full Picture</div>
+    <a class="sidebar__link" href="#full-request">
+      <i class="sidebar__icon">&#9654;</i> 完整请求体构建
+    </a>
+    <a class="sidebar__link" href="#summary">
+      <i class="sidebar__icon">&#9654;</i> 总结
+    </a>
+  </div>
+</nav>
+
+<!-- ═══ MAIN CONTENT ═══ -->
+<main class="main">
+
+  <!-- ─── Section 1: Why JSON ─── -->
+  <h1 id="why-json">Java 对象 → JSON <span class="tag">Jackson 2.17</span></h1>
+  <p class="section-lead">
+    在 Hermes Agent 中，我们要调用 OpenAI 兼容的 LLM API。API 只接受 JSON 格式的请求体，
+    而 Java 程序中运行的是对象 — 所以需要一套机制把 Java 对象"翻译"成 JSON 字符串。
+    这个翻译过程叫做<strong>序列化（Serialization）</strong>。
+  </p>
+
+  <div class="flow">
+    <span class="flow__step flow__step--data">Java 对象</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--action">Jackson 序列化</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--io">JSON 字符串</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--done">HTTP POST 发送</span>
+  </div>
+
+  <p>举个直观的例子 — 我们要把一个 <code>ModelMessage</code> 对象变成 JSON：</p>
+
+  <table class="map-table">
+    <thead>
+      <tr><th>Java 字段</th><th></th><th>JSON 键值</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="java-col">String role = "user"</td>
+        <td class="arrow-col">&#8594;</td>
+        <td class="json-col">"role": "user"</td>
+      </tr>
+      <tr>
+        <td class="java-col">String content = "你好"</td>
+        <td class="arrow-col">&#8594;</td>
+        <td class="json-col">"content": "你好"</td>
+      </tr>
+      <tr>
+        <td class="java-col">List&lt;ToolCall&gt; toolCalls = null</td>
+        <td class="arrow-col">&#8594;</td>
+        <td class="json-col"><em style="color:var(--text-muted)">（不出现 — null 字段被跳过）</em></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <!-- ─── Section 2: Jackson Intro ─── -->
+  <h2 id="jackson-intro">Jackson 是什么</h2>
+
+  <p>
+    <strong>Jackson</strong> 是 Java 生态中最流行的 JSON 处理库。Spring Boot、Netflix、AWS SDK 等几乎所有主流框架都内置了它。
+    在 <code>pom.xml</code> 中我们已经引入了两个模块：
+  </p>
+
+  <pre data-label="pom.xml"><code><span class="c">&lt;!-- JSON 核心：ObjectMapper、JsonNode 等 --&gt;</span>
+<span class="o">&lt;</span><span class="k">dependency</span><span class="o">&gt;</span>
+    <span class="o">&lt;</span><span class="p">groupId</span><span class="o">&gt;</span><span class="s">com.fasterxml.jackson.core</span><span class="o">&lt;/</span><span class="p">groupId</span><span class="o">&gt;</span>
+    <span class="o">&lt;</span><span class="p">artifactId</span><span class="o">&gt;</span><span class="s">jackson-databind</span><span class="o">&lt;/</span><span class="p">artifactId</span><span class="o">&gt;</span>
+    <span class="o">&lt;</span><span class="p">version</span><span class="o">&gt;</span><span class="n">2.17.0</span><span class="o">&lt;/</span><span class="p">version</span><span class="o">&gt;</span>
+<span class="o">&lt;/</span><span class="k">dependency</span><span class="o">&gt;</span>
+
+<span class="c">&lt;!-- YAML 支持：HermesConfig 读取 config.yaml 用的 --&gt;</span>
+<span class="o">&lt;</span><span class="k">dependency</span><span class="o">&gt;</span>
+    <span class="o">&lt;</span><span class="p">groupId</span><span class="o">&gt;</span><span class="s">com.fasterxml.jackson.dataformat</span><span class="o">&lt;/</span><span class="p">groupId</span><span class="o">&gt;</span>
+    <span class="o">&lt;</span><span class="p">artifactId</span><span class="o">&gt;</span><span class="s">jackson-dataformat-yaml</span><span class="o">&lt;/</span><span class="p">artifactId</span><span class="o">&gt;</span>
+    <span class="o">&lt;</span><span class="p">version</span><span class="o">&gt;</span><span class="n">2.17.0</span><span class="o">&lt;/</span><span class="p">version</span><span class="o">&gt;</span>
+<span class="o">&lt;/</span><span class="k">dependency</span><span class="o">&gt;</span></code></pre>
+
+  <div class="callout callout--info">
+    <div class="callout__title">Info</div>
+    <p>Jackson 不只是 JSON。它实际上是一套<strong>数据格式转换框架</strong> — 同一个 ObjectMapper API 可以同时处理 JSON、YAML、XML、CSV 等格式，只需换不同的 Factory。Hermes 项目就用 ObjectMapper + YAMLFactory 来读写 YAML 配置文件。</p>
+  </div>
+
+  <!-- ─── Section 3: ObjectMapper ─── -->
+  <h2 id="objectmapper">ObjectMapper — 序列化引擎</h2>
+
+  <p>
+    <code>ObjectMapper</code> 是 Jackson 的核心类，所有序列化/反序列化操作都通过它完成。
+    你可以把它理解为一台 <strong>"Java ↔ JSON 翻译机"</strong>。
+  </p>
+
+  <div class="card-grid">
+    <div class="card card--amber">
+      <div class="card__title">writeValueAsString()</div>
+      <div class="card__desc">把任意 Java 对象转成 JSON 字符串 — 最终输出</div>
+      <div class="card__code">
+        mapper.<span class="m">writeValueAsString</span>(obj)<br>
+        <span class="c">// → {"role":"user",...}</span>
+      </div>
+    </div>
+    <div class="card card--teal">
+      <div class="card__title">valueToTree()</div>
+      <div class="card__desc">把 Java 对象转成 JsonNode 树 — 中间表示，可嵌套进更大的 JSON</div>
+      <div class="card__code">
+        mapper.<span class="m">valueToTree</span>(obj)<br>
+        <span class="c">// → ObjectNode{...}</span>
+      </div>
+    </div>
+    <div class="card card--purple">
+      <div class="card__title">readTree()</div>
+      <div class="card__desc">把 JSON 字符串解析成 JsonNode 树 — 反序列化入口</div>
+      <div class="card__code">
+        mapper.<span class="m">readTree</span>(jsonStr)<br>
+        <span class="c">// → JsonNode 根节点</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="code-block">
+    <div class="code-block__label">ObjectMapper 基础用法</div>
+    <pre data-label="Java"><code><span class="t">ObjectMapper</span> <span class="p">mapper</span> <span class="o">=</span> <span class="k">new</span> <span class="t">ObjectMapper</span>();
+
+<span class="c">// ① 创建一个新的空 JSON 对象 {}</span>
+<span class="t">ObjectNode</span> <span class="p">node</span> <span class="o">=</span> <span class="p">mapper</span><span class="o">.</span><span class="m">createObjectNode</span>();
+
+<span class="c">// ② 往里面添加字段</span>
+<span class="p">node</span><span class="o">.</span><span class="m">put</span>(<span class="s">"model"</span>, <span class="s">"gpt-4"</span>);           <span class="c">// 字符串</span>
+<span class="p">node</span><span class="o">.</span><span class="m">put</span>(<span class="s">"temperature"</span>, <span class="n">0.7</span>);        <span class="c">// 数字</span>
+<span class="p">node</span><span class="o">.</span><span class="m">put</span>(<span class="s">"stream"</span>, <span class="k">false</span>);           <span class="c">// 布尔值</span>
+
+<span class="c">// ③ 转成 JSON 字符串</span>
+<span class="t">String</span> <span class="p">json</span> <span class="o">=</span> <span class="p">mapper</span><span class="o">.</span><span class="m">writeValueAsString</span>(<span class="p">node</span>);
+<span class="c">// → {"model":"gpt-4","temperature":0.7,"stream":false}</span></code></pre>
+  </div>
+
+  <!-- ─── Section 4: JsonNode ─── -->
+  <h2 id="jsonnode">JsonNode / ObjectNode — JSON 树模型</h2>
+
+  <p>
+    Jackson 有两种方式表示 JSON 数据。理解它们的区别是读懂 ModelClient 代码的关键：
+  </p>
+
+  <table class="map-table">
+    <thead>
+      <tr><th>类型</th><th>说明</th><th>类比</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="java-col">JsonNode（抽象基类）</td>
+        <td>JSON 树的节点，可以是对象、数组、字符串、数字等</td>
+        <td>DOM 中的 Node</td>
+      </tr>
+      <tr>
+        <td class="java-col">ObjectNode</td>
+        <td>JSON 对象 <code>{...}</code>，可以 put 字段进去</td>
+        <td>Map / HashMap</td>
+      </tr>
+      <tr>
+        <td class="java-col">ArrayNode</td>
+        <td>JSON 数组 <code>[...]</code>，可以 add 元素进去</td>
+        <td>List / ArrayList</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="json-preview" data-label="JSON 树结构">
+<span class="json-punct">{</span>                          <span class="c">← ObjectNode（根对象）</span>
+  <span class="json-key">"model"</span><span class="json-punct">:</span> <span class="json-str">"LongCat-2.0"</span><span class="json-punct">,</span>     <span class="c">← put("model", "LongCat-2.0")</span>
+  <span class="json-key">"stream"</span><span class="json-punct">:</span> <span class="json-bool">false</span><span class="json-punct">,</span>            <span class="c">← put("stream", false)</span>
+  <span class="json-key">"messages"</span><span class="json-punct">:</span> <span class="json-punct">[</span>                <span class="c">← ArrayNode</span>
+    <span class="json-punct">{</span>                           <span class="c">← ObjectNode（每个 message）</span>
+      <span class="json-key">"role"</span><span class="json-punct">:</span> <span class="json-str">"user"</span><span class="json-punct">,</span>
+      <span class="json-key">"content"</span><span class="json-punct">:</span> <span class="json-str">"你好"</span>
+    <span class="json-punct">}</span>
+  <span class="json-punct">],</span>
+  <span class="json-key">"tools"</span><span class="json-punct">:</span> <span class="json-punct">[</span>                  <span class="c">← ArrayNode</span>
+    <span class="json-punct">{</span> <span class="json-key">"type"</span><span class="json-punct">:</span> <span class="json-str">"function"</span><span class="json-punct">,</span> <span class="json-punct">...</span> <span class="json-punct">}</span>
+  <span class="json-punct">]</span>
+<span class="json-punct">}</span>
+  </div>
+
+  <p>
+    在 ModelClient 中，<code>ObjectNode</code> 和 <code>ArrayNode</code> 被大量使用来<strong>逐字段拼装</strong>请求体。
+    这种"树模型"的好处是你可以像操作 Map 一样灵活地增删字段，
+    而不需要提前定义一个完整的 Java 类。
+  </p>
+
+  <!-- ─── Section 5: @JsonProperty ─── -->
+  <h2 id="annotation">@JsonProperty — 字段名映射</h2>
+
+  <p>
+    Java 的命名规范是 <strong>驼峰</strong>（<code>toolCalls</code>），
+    但 OpenAI API 要求的是 <strong>蛇形</strong>（<code>tool_calls</code>）。
+    怎么解决？用 <code>@JsonProperty</code> 注解告诉 Jackson "这个字段在 JSON 里叫什么名字"。
+  </p>
+
+  <div class="code-block">
+    <div class="code-block__label">ModelMessage.java — @JsonProperty 用法</div>
+    <pre data-label="Java"><code><span class="k">public class</span> <span class="t">ModelMessage</span> {
+
+    <span class="c">// 普通字段 — JSON 键名 = 字段名（role → "role"）</span>
+    <span class="k">private</span> <span class="t">String</span> <span class="p">role</span>;
+    <span class="k">private</span> <span class="t">String</span> <span class="p">content</span>;
+
+    <span class="c">// 驼峰 → 蛇形映射</span>
+    <span class="c">// Java 字段名：toolCalls</span>
+    <span class="c">// JSON 中的键名：tool_calls（加 @JsonProperty 指定）</span>
+    <span class="a">@JsonProperty</span>(<span class="s">"tool_calls"</span>)
+    <span class="k">private</span> <span class="t">List</span><span class="o">&lt;</span><span class="t">ToolCall</span><span class="o">&gt;</span> <span class="p">toolCalls</span>;
+
+    <span class="c">// 同理：toolCallId → tool_call_id</span>
+    <span class="a">@JsonProperty</span>(<span class="s">"tool_call_id"</span>)
+    <span class="k">private</span> <span class="t">String</span> <span class="p">toolCallId</span>;
+}</code></pre>
+    <div class="code-block__note">
+      &#9432; 如果没有 <code>@JsonProperty</code>，Jackson 会直接用字段名。
+      例如 <code>toolCalls</code> 在 JSON 里会变成 <code>"toolCalls"</code>（驼峰），
+      而 OpenAI API 不认这个名字 — 它要求 <code>"tool_calls"</code>（蛇形）。
+    </div>
+  </div>
+
+  <div class="callout callout--warn">
+    <div class="callout__title">Why 两种命名风格？</div>
+    <p>
+      <strong>Java 用驼峰</strong>（camelCase）：这是 Java 编码规范，<code>toolCallId</code> 比 <code>tool_call_id</code> 更符合 Java 习惯。<br>
+      <strong>JSON/API 用蛇形</strong>（snake_case）：OpenAI、Anthropic 等主流 LLM API 都用蛇形命名，这是 Python 生态的惯例。<br>
+      <code>@JsonProperty</code> 就是两者之间的<strong>翻译桥梁</strong>。
+    </p>
+  </div>
+
+  <!-- ═══════════════════════════════════════════
+       THREE APPROACHES
+       ═══════════════════════════════════════════ -->
+
+  <!-- ─── Approach ① Manual ─── -->
+  <h2 id="approach-manual">方式① 手动构建 ObjectNode</h2>
+
+  <p>
+    在 <code>ModelMessage.toJsonNode()</code> 中，我们<strong>手动</strong>逐字段构建 JSON。
+    这样可以精确控制每个字段的输出行为（比如 null 时不输出）。
+  </p>
+
+  <div class="approach-box">
+    <div class="approach-box__header">
+      <span class="approach-box__badge approach-box__badge--manual">手动方式</span>
+      <span class="approach-box__title">toJsonNode() — 逐字段拼装</span>
+    </div>
+
+    <div class="code-block">
+      <div class="code-block__label">ModelMessage.java 第 79-96 行</div>
+      <pre data-label="Java"><code><span class="k">public</span> <span class="t">JsonNode</span> <span class="m">toJsonNode</span>() {
+    <span class="c">// ① 创建 ObjectMapper 实例</span>
+    <span class="t">ObjectMapper</span> <span class="p">mapper</span> <span class="o">=</span> <span class="k">new</span> <span class="t">ObjectMapper</span>();
+
+    <span class="c">// ② 创建一个空 JSON 对象 → {}</span>
+    <span class="t">ObjectNode</span> <span class="p">json</span> <span class="o">=</span> <span class="p">mapper</span><span class="o">.</span><span class="m">createObjectNode</span>();
+
+    <span class="c">// ③ 逐字段添加 — put() 方法添加基本类型</span>
+    <span class="p">json</span><span class="o">.</span><span class="m">put</span>(<span class="s">"role"</span>, <span class="p">role</span>);              <span class="c">// 必填，直接 put</span>
+
+    <span class="c">// ④ 条件判断 — null 的字段不加进 JSON</span>
+    <span class="k">if</span> (<span class="p">content</span> <span class="o">!=</span> <span class="k">null</span>) {
+        <span class="p">json</span><span class="o">.</span><span class="m">put</span>(<span class="s">"content"</span>, <span class="p">content</span>);
+    }
+    <span class="k">if</span> (<span class="p">name</span> <span class="o">!=</span> <span class="k">null</span>) {
+        <span class="p">json</span><span class="o">.</span><span class="m">put</span>(<span class="s">"name"</span>, <span class="p">name</span>);
+    }
+
+    <span class="c">// ⑤ 嵌套对象 — 用 set() + valueToTree()</span>
+    <span class="k">if</span> (<span class="p">toolCalls</span> <span class="o">!=</span> <span class="k">null</span> <span class="o">&amp;&amp;</span> <span class="o">!</span><span class="p">toolCalls</span><span class="o">.</span><span class="m">isEmpty</span>()) {
+        <span class="p">json</span><span class="o">.</span><span class="m">set</span>(<span class="s">"tool_calls"</span>,
+                  <span class="p">mapper</span><span class="o">.</span><span class="m">valueToTree</span>(<span class="p">toolCalls</span>));  <span class="c">// ← 方式②</span>
+    }
+    <span class="k">if</span> (<span class="p">toolCallId</span> <span class="o">!=</span> <span class="k">null</span>) {
+        <span class="p">json</span><span class="o">.</span><span class="m">put</span>(<span class="s">"tool_call_id"</span>, <span class="p">toolCallId</span>);
+    }
+
+    <span class="c">// ⑥ 返回构建好的 JsonNode</span>
+    <span class="k">return</span> <span class="p">json</span>;
+}</code></pre>
+    </div>
+  </div>
+
+  <h4>put() 与 set() 的区别</h4>
+  <table class="map-table">
+    <thead>
+      <tr><th>方法</th><th>用途</th><th>接受的类型</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="java-col">put(key, value)</td>
+        <td>添加基本类型字段</td>
+        <td><code>String</code>, <code>int</code>, <code>double</code>, <code>boolean</code>, <code>null</code></td>
+      </tr>
+      <tr>
+        <td class="java-col">set(key, node)</td>
+        <td>添加嵌套的 JSON 对象/数组</td>
+        <td><code>JsonNode</code>（ObjectNode、ArrayNode 等）</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="callout callout--info">
+    <div class="callout__title">为什么要手动构建？</div>
+    <p>
+      <code>ModelMessage</code> 的字段不是每个都要出现在 JSON 里 — <code>content</code> 为 null 时不应该输出 <code>"content": null</code>，
+      而是应该<strong>直接跳过这个字段</strong>。手动构建可以精确控制这种条件逻辑。
+      如果用全自动序列化（方式②），null 字段默认也会出现（除非额外配置）。
+    </p>
+  </div>
+
+  <!-- ─── Approach ② Auto ─── -->
+  <h2 id="approach-auto">方式② 自动 valueToTree</h2>
+
+  <p>
+    对于 <strong>内部嵌套对象</strong>（如 <code>ToolCall</code>、<code>Function</code>），
+    它们的字段总是要全部输出的，不需要条件跳过 — 所以可以直接用 Jackson 的 <strong>全自动序列化</strong>。
+  </p>
+
+  <div class="approach-box">
+    <div class="approach-box__header">
+      <span class="approach-box__badge approach-box__badge--auto">自动方式</span>
+      <span class="approach-box__title">valueToTree() — 一键转换</span>
+    </div>
+
+    <div class="code-block">
+      <div class="code-block__label">ToolCall.java — 纯 POJO，无需手写 toJsonNode()</div>
+      <pre data-label="Java"><code><span class="k">public class</span> <span class="t">ToolCall</span> {
+    <span class="k">private</span> <span class="t">String</span> <span class="p">id</span>;              <span class="c">// → "id": "call_abc"</span>
+    <span class="k">private</span> <span class="t">String</span> <span class="p">type</span> <span class="o">=</span> <span class="s">"function"</span>; <span class="c">// → "type": "function"</span>
+    <span class="k">private</span> <span class="t">Function</span> <span class="p">function</span>;        <span class="c">// → "function": { ... }</span>
+
+    <span class="c">// getter / setter ...</span>
+}</code></pre>
+    </div>
+
+    <div class="code-block">
+      <div class="code-block__label">在 toJsonNode() 中调用自动转换</div>
+      <pre data-label="Java"><code><span class="c">// mapper.valueToTree() 会自动把 ToolCall 对象</span>
+<span class="c">// 按 getter 方法名映射成 JSON 字段</span>
+<span class="p">json</span><span class="o">.</span><span class="m">set</span>(<span class="s">"tool_calls"</span>,
+          <span class="p">mapper</span><span class="o">.</span><span class="m">valueToTree</span>(<span class="p">toolCalls</span>));
+
+<span class="c">// 等价的最终效果：</span>
+<span class="c">// "tool_calls": [</span>
+<span class="c">//   {</span>
+<span class="c">//     "id": "call_abc",</span>
+<span class="c">//     "type": "function",</span>
+<span class="c">//     "function": {</span>
+<span class="c">//       "name": "get_weather",</span>
+<span class="c">//       "arguments": "{\"city\": \"beijing\"}"</span>
+<span class="c">//     }</span>
+<span class="c">//   }</span>
+<span class="c">// ]</span></code></pre>
+    </div>
+  </div>
+
+  <h4>Jackson 自动序列化规则</h4>
+  <p>Jackson 看到 <code>valueToTree(toolCall)</code> 时，按以下规则工作：</p>
+  <table class="map-table">
+    <thead>
+      <tr><th>Java 属性</th><th>getter 方法</th><th>JSON 输出</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="java-col">String id</td>
+        <td>getId()</td>
+        <td class="json-col">"id": "call_abc"</td>
+      </tr>
+      <tr>
+        <td class="java-col">String type</td>
+        <td>getType()</td>
+        <td class="json-col">"type": "function"</td>
+      </tr>
+      <tr>
+        <td class="java-col">Function function</td>
+        <td>getFunction()</td>
+        <td class="json-col">"function": { "name": "...", "arguments": "..." }</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="callout callout--success">
+    <div class="callout__title">嵌套自动递归</div>
+    <p>
+      注意 <code>ToolCall</code> 里嵌套了 <code>Function</code> 对象 — Jackson 会<strong>自动递归</strong>处理：
+      先把 <code>Function</code> 转成 JSON 对象，再把它嵌进 <code>ToolCall</code> 的 JSON 里。
+      你不需要为每个类都写 <code>toJsonNode()</code>，只要字段有 getter 就行。
+    </p>
+  </div>
+
+  <!-- ─── Approach ③ Final String ─── -->
+  <h2 id="approach-string">方式③ 最终序列化为字符串</h2>
+
+  <p>
+    前面两种方式（手动 ObjectNode / 自动 valueToTree）产出的都是 <code>JsonNode</code>（内存中的 JSON 树）。
+    但 HTTP 请求需要的是 <strong>字符串</strong>。最后一步用 <code>writeValueAsString()</code> 完成转换。
+  </p>
+
+  <div class="approach-box">
+    <div class="approach-box__header">
+      <span class="approach-box__badge approach-box__badge--final">最终输出</span>
+      <span class="approach-box__title">writeValueAsString() — JsonNode → String</span>
+    </div>
+
+    <div class="code-block">
+      <div class="code-block__label">ModelClient.java 第 93-94 行</div>
+      <pre data-label="Java"><code><span class="c">// requestBody 是前面用 ObjectNode + ArrayNode 拼装好的 JSON 树</span>
+<span class="c">// writeValueAsString() 把它变成一行 JSON 字符串</span>
+<span class="t">String</span> <span class="p">jsonStr</span> <span class="o">=</span> <span class="p">objectMapper</span><span class="o">.</span><span class="m">writeValueAsString</span>(<span class="p">requestBody</span>);
+
+<span class="c">// 然后把字符串封装为 OkHttp 的 RequestBody 发送出去</span>
+<span class="t">RequestBody</span> <span class="p">body</span> <span class="o">=</span> <span class="t">RequestBody</span><span class="o">.</span><span class="m">create</span>(<span class="p">jsonStr</span>, <span class="f">JSON_MEDIA_TYPE</span>);</code></pre>
+    </div>
+  </div>
+
+  <div class="json-preview" data-label="最终输出的 JSON 字符串">
+<span class="json-punct">{</span>
+  <span class="json-key">"model"</span><span class="json-punct">:</span> <span class="json-str">"LongCat-2.0-Preview"</span><span class="json-punct">,</span>
+  <span class="json-key">"messages"</span><span class="json-punct">:</span> <span class="json-punct">[</span>
+    <span class="json-punct">{</span> <span class="json-key">"role"</span><span class="json-punct">:</span> <span class="json-str">"system"</span><span class="json-punct">,</span> <span class="json-key">"content"</span><span class="json-punct">:</span> <span class="json-str">"你是一个智能体..."</span> <span class="json-punct">},</span>
+    <span class="json-punct">{</span> <span class="json-key">"role"</span><span class="json-punct">:</span> <span class="json-str">"user"</span><span class="json-punct">,</span>   <span class="json-key">"content"</span><span class="json-punct">:</span> <span class="json-str">"介绍一下你自己"</span> <span class="json-punct">}</span>
+  <span class="json-punct">],</span>
+  <span class="json-key">"tools"</span><span class="json-punct">:</span> <span class="json-punct">[],</span>
+  <span class="json-key">"stream"</span><span class="json-punct">:</span> <span class="json-bool">false</span><span class="json-punct">,</span>
+  <span class="json-key">"temperature"</span><span class="json-punct">:</span> <span class="json-num">0.7</span><span class="json-punct">,</span>
+  <span class="json-key">"max_tokens"</span><span class="json-punct">:</span> <span class="json-num">4096</span>
+<span class="json-punct">}</span>
+  </div>
+
+  <!-- ═══════════════════════════════════════════
+       FULL REQUEST BODY
+       ═══════════════════════════════════════════ -->
+
+  <h2 id="full-request">完整请求体构建流程</h2>
+
+  <p>
+    把 ModelClient 中构建请求体的代码完整串起来，看看三种方式是怎么配合的：
+  </p>
+
+  <div class="flow">
+    <span class="flow__step flow__step--data">List&lt;ModelMessage&gt;</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--action">① toJsonNode()</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--check">List&lt;JsonNode&gt;</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--io">ArrayNode</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--done">ObjectNode 根</span>
+  </div>
+
+  <div class="code-block">
+    <div class="code-block__label">ModelClient.chatCompletion() — 完整构建流程</div>
+    <pre data-label="Java"><code><span class="c">// ═══════════════════════════════════════════════════════
+// 第一步：创建根 ObjectNode → 相当于创建一个空的 {}
+// ═══════════════════════════════════════════════════════
+<span class="t">ObjectNode</span> <span class="p">requestBody</span> <span class="o">=</span> <span class="p">objectMapper</span><span class="o">.</span><span class="m">createObjectNode</span>();
+<span class="p">requestBody</span><span class="o">.</span><span class="m">put</span>(<span class="s">"model"</span>, <span class="p">model</span>);
+
+<span class="c">// ═══════════════════════════════════════════════════════
+// 第二步：构建 messages 数组
+// 每个 ModelMessage 通过 toJsonNode()（方式①手动）转为 JsonNode
+// 然后逐个 add 到 ArrayNode 中
+// ═══════════════════════════════════════════════════════
+<span class="t">ArrayNode</span> <span class="p">messagesArray</span> <span class="o">=</span> <span class="p">objectMapper</span><span class="o">.</span><span class="m">createArrayNode</span>();
+<span class="k">for</span> (<span class="t">ModelMessage</span> <span class="p">msg</span> <span class="o">:</span> <span class="p">messages</span>) {
+    <span class="c">// msg.toJsonNode() 内部用方式①逐字段构建</span>
+    <span class="c">// 对于 toolCalls 字段，内部嵌套使用方式② valueToTree</span>
+    <span class="p">messagesArray</span><span class="o">.</span><span class="m">add</span>(<span class="p">msg</span><span class="o">.</span><span class="m">toJsonNode</span>());
+}
+<span class="c">// set() 把 ArrayNode 嵌入到根对象中</span>
+<span class="p">requestBody</span><span class="o">.</span><span class="m">set</span>(<span class="s">"messages"</span>, <span class="p">messagesArray</span>);
+
+<span class="c">// ═══════════════════════════════════════════════════════
+// 第三步：构建 tools 数组（如果有工具）
+// 这里用方式②自动：Map 对象 → valueToTree → JsonNode
+// ═══════════════════════════════════════════════════════
+<span class="k">if</span> (<span class="p">tools</span> <span class="o">!=</span> <span class="k">null</span> <span class="o">&amp;&amp;</span> <span class="o">!</span><span class="p">tools</span><span class="o">.</span><span class="m">isEmpty</span>()) {
+    <span class="t">ArrayNode</span> <span class="p">toolsArray</span> <span class="o">=</span> <span class="p">objectMapper</span><span class="o">.</span><span class="m">createArrayNode</span>();
+    <span class="k">for</span> (<span class="t">Map</span><span class="o">&lt;</span><span class="t">String</span>, <span class="t">Object</span><span class="o">&gt;</span> <span class="p">tool</span> <span class="o">:</span> <span class="p">tools</span>) {
+        <span class="c">// Map 自动转成 JSON 对象节点</span>
+        <span class="p">toolsArray</span><span class="o">.</span><span class="m">add</span>(<span class="p">objectMapper</span><span class="o">.</span><span class="m">valueToTree</span>(<span class="p">tool</span>));
+    }
+    <span class="p">requestBody</span><span class="o">.</span><span class="m">set</span>(<span class="s">"tools"</span>, <span class="p">toolsArray</span>);
+}
+
+<span class="c">// 添加其他配置字段</span>
+<span class="p">requestBody</span><span class="o">.</span><span class="m">put</span>(<span class="s">"stream"</span>, <span class="p">stream</span>);
+<span class="p">requestBody</span><span class="o">.</span><span class="m">put</span>(<span class="s">"temperature"</span>, <span class="n">0.7</span>);
+<span class="p">requestBody</span><span class="o">.</span><span class="m">put</span>(<span class="s">"max_tokens"</span>, <span class="n">4096</span>);
+
+<span class="c">// ═══════════════════════════════════════════════════════
+// 第四步：方式③ — JsonNode → JSON 字符串 → HTTP 请求体
+// ═══════════════════════════════════════════════════════
+<span class="t">String</span> <span class="p">jsonStr</span> <span class="o">=</span> <span class="p">objectMapper</span><span class="o">.</span><span class="m">writeValueAsString</span>(<span class="p">requestBody</span>);
+<span class="t">RequestBody</span> <span class="p">body</span> <span class="o">=</span> <span class="t">RequestBody</span><span class="o">.</span><span class="m">create</span>(<span class="p">jsonStr</span>, <span class="f">JSON_MEDIA_TYPE</span>);</code></pre>
+  </div>
+
+  <div class="callout callout--warn">
+    <div class="callout__title">为什么用 set() 而不是 put()？</div>
+    <p>
+      <code>put()</code> 只能放基本类型（String、int、boolean）。
+      而 <code>messages</code> 是一个<strong>数组</strong>（ArrayNode），<code>toolCalls</code> 是一个<strong>嵌套对象列表</strong> —
+      它们不是基本类型，必须用 <code>set()</code> 来添加 JsonNode 类型的值。
+    </p>
+  </div>
+
+  <!-- ─── Section: Summary ─── -->
+  <h2 id="summary">总结 — 三种方式对比</h2>
+
+  <table class="map-table">
+    <thead>
+      <tr><th>方式</th><th>方法</th><th>适用场景</th><th>项目中的位置</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="java-col">① 手动构建</td>
+        <td>createObjectNode() + put()</td>
+        <td>需要条件控制（null 跳过、字段重命名等）</td>
+        <td>ModelMessage.toJsonNode()</td>
+      </tr>
+      <tr>
+        <td class="java-col">② 自动转换</td>
+        <td>valueToTree(object)</td>
+        <td>纯 POJO 对象，字段全部输出</td>
+        <td>ToolCall → JsonNode<br>Map → JsonNode</td>
+      </tr>
+      <tr>
+        <td class="java-col">③ 序列化字符串</td>
+        <td>writeValueAsString(node)</td>
+        <td>最终输出：JsonNode → String → HTTP</td>
+        <td>ModelClient 发送请求前</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="flow" style="margin-top: 32px;">
+    <span class="flow__step flow__step--data">Java 对象</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--action">① 手动 / ② 自动</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--check">JsonNode 树</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--io">③ writeValueAsString</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--done">JSON String</span>
+    <span class="flow__arrow">&#8594;</span>
+    <span class="flow__step flow__step--action">HTTP POST</span>
+  </div>
+
+  <div class="callout callout--success">
+    <div class="callout__title">核心要点回顾</div>
+    <p>
+      <strong>ObjectMapper</strong> — Jackson 的核心引擎，所有序列化操作都通过它。<br>
+      <strong>ObjectNode / ArrayNode</strong> — JSON 树模型的"可编辑节点"，像 Map/List 一样操作。<br>
+      <strong>put() vs set()</strong> — put 放基本类型，set 放 JsonNode 子树。<br>
+      <strong>valueToTree()</strong> — 全自动把 POJO/Map 转成 JsonNode，内部递归处理嵌套对象。<br>
+      <strong>writeValueAsString()</strong> — 最终把内存中的 JSON 树输出为字符串。<br>
+      <strong>@JsonProperty</strong> — 解决 Java 驼峰命名 vs API 蛇形命名的映射问题。
+    </p>
+  </div>
+
+  <div class="callout callout--info">
+    <div class="callout__title">反向操作：JSON → Java（反序列化）</div>
+    <p>
+      ModelClient 的 <code>parseCompletionResponse()</code> 方法用的是相反方向：
+      <code>objectMapper.readTree(responseBody)</code> 把 HTTP 响应的 JSON 字符串解析成 JsonNode 树，
+      然后手动逐字段读取（<code>root.get("choices").get(0).get("message")</code>）拼装成 Java 对象。
+      这个"JSON → Java"的过程会在下一篇文档中详细讲解。
+    </p>
+  </div>
+
+</main>
+
+<!-- ═══ SCROLL SPY ═══ -->
+<script>
+(function() {
+  const links = document.querySelectorAll('.sidebar__link');
+  const sections = [];
+
+  links.forEach(link => {
+    const id = link.getAttribute('href')?.replace('#', '');
+    if (id) {
+      const el = document.getElementById(id);
+      if (el) sections.push({ el, link });
+    }
+  });
+
+  function updateActive() {
+    const scrollY = window.scrollY + 120;
+    let current = sections[0];
+    for (const section of sections) {
+      if (section.el.offsetTop <= scrollY) current = section;
+    }
+    links.forEach(l => l.classList.remove('sidebar__link--active'));
+    if (current) current.link.classList.add('sidebar__link--active');
+  }
+
+  window.addEventListener('scroll', updateActive, { passive: true });
+  updateActive();
+
+  links.forEach(link => {
+    link.addEventListener('click', () => {
+      document.querySelector('.sidebar')?.classList.remove('sidebar--open');
+    });
+  });
+})();
+</script>
+</body>
+</html>

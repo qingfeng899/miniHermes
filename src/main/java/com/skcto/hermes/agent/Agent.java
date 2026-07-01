@@ -33,6 +33,12 @@ public class Agent {
         this.modelClient = new ModelClient(config);
     }
 
+    //初始化tool
+    private void initializeTools() {
+        // 这里可以注册一些默认工具
+        // ToolRegistry.getInstance().registerTool(new ToolEntry("search", ...));
+    }
+
     public void run() throws IOException {
         List<ModelMessage> modelMessages = List.of(
                 ModelMessage.system("你是一个智能体，负责完成用户的任务请求。"),

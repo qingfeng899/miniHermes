@@ -41,7 +41,7 @@ public class ToolRegistry {
     private static final Logger logger = LoggerFactory.getLogger(ToolRegistry.class);
     private static final ObjectMapper mapper = new ObjectMapper();
 
-    private static ToolRegistry instance = new ToolRegistry();
+    private static final ToolRegistry instance = new ToolRegistry();
 
     //存储已经注册的工具
     private final Map<String, ToolEntry>  tools = new HashMap<>();
@@ -175,5 +175,10 @@ public class ToolRegistry {
             result.add(functionMap);
         }
         return result;
+    }
+
+    public static void initialize(){
+        FileTool.register(instance);
+        MemoryTool.register(instance);
     }
 }
