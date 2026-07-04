@@ -40,7 +40,7 @@ public class MemoryTool {
      *
      * @param registry 工具注册表{@link ToolRegistry}的实例
      */
-    public static void register(ToolRegistry registry) {
+    public static void registerTo(ToolRegistry registry) {
         // memory_save - 保存记忆
         registry.register(new ToolEntry.Builder()
                 .name("memory_save")

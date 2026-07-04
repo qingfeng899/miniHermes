@@ -360,7 +360,7 @@ public class FileTool {
      *
      * @param registry 工具注册表{@link ToolRegistry}的实例
      */
-    public static void register(ToolRegistry registry) {
+    public static void registerTo(ToolRegistry registry) {
         // read_file
         registry.register(new ToolEntry.Builder()
                 .name("read_file")

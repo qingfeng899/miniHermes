@@ -26,7 +26,7 @@ import java.util.*;
  * <pre>{@code
  *   // ① 获取单例并注册工具（通常在应用启动时执行）
  *   ToolRegistry registry = ToolRegistry.getInstance();
- *   registry.registerTool(new ToolEntry("search", ...));
+ *   registry.register(new ToolEntry("search", ...));
  *
  *   // ② Agent 收到 LLM 的工具调用请求，通过 dispatch 执行
  *   String result = ToolRegistry.getInstance().dispatch("search", params);
@@ -81,9 +81,7 @@ public class ToolRegistry {
     /**
      * 获取所有已注册工具的名称列表，
      *
-     * 用于构建发送给 LLM 的工具列表（OpenAI function calling 格式）。
-     *
-     * @return 工具名称列表（返回新列表，修改不影响内部状态）
+     * @return List.of(工具名称)  列表（返回新列表，修改不影响内部状态）
      */
     public List<String> getAllToolNames() {
         return new ArrayList<>(tools.keySet());
@@ -126,12 +124,12 @@ public class ToolRegistry {
      * Agent 收到 LLM 的 tool_calls 后，调用此方法执行对应工具。
      * <ul>
      *   <li>根据 toolName 从注册表中查找 {@link ToolEntry}</li>
-     *   <li>执行结果序列化为 JSON（{@link #toolResult(Object)}）</li>
+     *   <li>执行结果序列化为 JSON（工具内部调用{@link #toolResult(Object)}）</li>
      * </ul>
      *
      * @param toolName   工具名称（对应 LLM 返回的 function.name）
      * @param toolParams 工具参数（对应 LLM 返回的 function.arguments 解析后的 Map）
-     * @return 工具执行结果的 JSON 字符串
+     * @return 工具执行结果的 JSON String
      */
     public String dispatch(String toolName, Map<String, Object> toolParams) {
         ToolEntry toolEntry = tools.get(toolName);
@@ -177,8 +175,20 @@ public class ToolRegistry {
         return result;
     }
 
+    /**
+     * 初始化工具注册表，注册所有内置工具。
+     *
+     * <p>在应用启动时调用一次，将 {@link FileTool} 和 {@link MemoryTool}
+     * 中的所有工具注册到单例实例中，使 LLM 可通过工具调用使用这些能力。
+     *
+     * <p>注册的工具集：
+     * <ul>
+     *   <li><b>文件操作</b> — read_file, write_file, search_files, grep_files</li>
+     *   <li><b>记忆管理</b> — memory_save, memory_search, memory_get, memory_delete, memory_replace</li>
+     * </ul>
+     */
     public static void initialize(){
-        FileTool.register(instance);
-        MemoryTool.register(instance);
+        FileTool.registerTo(instance);
+        MemoryTool.registerTo(instance);
     }
 }

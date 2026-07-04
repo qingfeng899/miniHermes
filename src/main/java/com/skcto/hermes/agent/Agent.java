@@ -19,7 +19,7 @@ import java.util.*;
 import static org.slf4j.LoggerFactory.getLogger;
 
 /**
- * 对话执行引擎（Agent）。
+ * <h3>对话执行引擎（Agent）</h3>
  *
  * <p>该类负责把一条用户输入扩展为完整的多轮执行闭环：
  * user 消息入历史 -> 请求模型 -> 执行工具调用 -> 回填 tool 结果 -> 再次请求模型，

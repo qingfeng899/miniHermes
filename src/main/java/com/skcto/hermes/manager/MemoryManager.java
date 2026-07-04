@@ -78,10 +78,12 @@ public class MemoryManager {
         this.userFile = memoriesDir.resolve("USER.md");
 
         //若没有memoriesDir则创建目录
-        try {
-            Files.createDirectory(memoriesDir);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
+        if (Files.notExists(this.memoriesDir)) {
+            try {
+                Files.createDirectory(memoriesDir);
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
         }
 
         //创建对象时加载记忆
@@ -97,7 +99,9 @@ public class MemoryManager {
             memoryEntries = readFile(memoryFile);
             userEntries = readFile(userFile);
 
-            //渲染成md文件
+            //将记忆转成markdown快照
+            systemPromptSnapshot.put("memory", renderBlock("memory", memoryEntries));
+            systemPromptSnapshot.put("user", renderBlock("user", userEntries));
 
         }finally {
             lock.readLock().unlock();
@@ -263,6 +267,8 @@ public class MemoryManager {
             boolean b = entries.removeIf(entry -> entry.contains(content));
             if (b){
                 writeFile(filePath,entries);//同步到磁盘
+                // 更新 Markdown 快照
+                systemPromptSnapshot.put(category, renderBlock(category, entries));
             }
             return b;
         }finally {
@@ -311,6 +317,8 @@ public class MemoryManager {
                 if (entries.get(i).contains(oldContent)) {
                     entries.set(i, newContent);
                     writeFile(filePath, entries);
+                    // 更新 Markdown 快照
+                    systemPromptSnapshot.put(category, renderBlock(category, entries));
                     return true;  // 找到就替换并返回，不继续遍历
                 }
             }
@@ -399,6 +407,9 @@ public class MemoryManager {
 
             // 持久化到硬盘
             writeFile(file, pruned);
+
+            // 更新 Markdown 快照
+            systemPromptSnapshot.put(category, renderBlock(category, pruned));
 
             logger.debug("添加 {} entry内容: {}", category,
                     content.substring(0, Math.min(50, content.length())));
