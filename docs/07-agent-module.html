@@ -1,0 +1,578 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>07 - Agent 核心模块教学</title>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --bg-soft: #111823;
+      --bg-panel: #121a26;
+      --line: #263241;
+      --text: #d7dfeb;
+      --text-soft: #9aa8bc;
+      --amber: #ffb454;
+      --amber-soft: #ffd7a1;
+      --ok: #2ccf8a;
+      --warn: #ff9f43;
+      --danger: #ff6b6b;
+      --code: #0f141d;
+      --header-h: 56px;
+      --sidebar-w: 280px;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.75;
+    }
+
+    code, pre {
+      font-family: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+    }
+
+    .topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: var(--header-h);
+      border-bottom: 1px solid var(--line);
+      background: rgba(11, 15, 20, 0.96);
+      backdrop-filter: blur(6px);
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+    }
+
+    .topbar__title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+      letter-spacing: 0.2px;
+      color: var(--amber-soft);
+    }
+
+    .burger {
+      display: none;
+      border: 1px solid var(--line);
+      background: var(--bg-soft);
+      color: var(--amber-soft);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: var(--sidebar-w) 1fr;
+      margin-top: var(--header-h);
+      min-height: calc(100vh - var(--header-h));
+    }
+
+    .sidebar {
+      position: sticky;
+      top: var(--header-h);
+      height: calc(100vh - var(--header-h));
+      overflow: auto;
+      border-right: 1px solid var(--line);
+      background: var(--bg-soft);
+      padding: 18px 14px 28px;
+    }
+
+    .sidebar h3 {
+      margin: 0 0 8px;
+      color: var(--amber-soft);
+      font-size: 13px;
+      letter-spacing: 0.4px;
+    }
+
+    .sidebar a {
+      display: block;
+      color: var(--text-soft);
+      text-decoration: none;
+      border-left: 2px solid transparent;
+      padding: 6px 8px;
+      border-radius: 0 8px 8px 0;
+      font-size: 13px;
+      margin-bottom: 4px;
+      transition: all 0.2s ease;
+    }
+
+    .sidebar a:hover {
+      color: var(--amber-soft);
+      background: rgba(255, 180, 84, 0.08);
+    }
+
+    .sidebar a.active {
+      color: var(--amber-soft);
+      border-left-color: var(--amber);
+      background: rgba(255, 180, 84, 0.12);
+    }
+
+    .content {
+      padding: 24px 34px 60px;
+      max-width: 1080px;
+    }
+
+    section {
+      background: var(--bg-panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 20px;
+      margin-bottom: 18px;
+    }
+
+    h1, h2, h3 { margin-top: 0; }
+
+    h1 {
+      color: var(--amber-soft);
+      font-size: 26px;
+      margin-bottom: 6px;
+    }
+
+    h2 {
+      color: var(--amber-soft);
+      font-size: 20px;
+      margin-bottom: 10px;
+    }
+
+    p { margin: 8px 0; }
+
+    .muted { color: var(--text-soft); }
+
+    .callout {
+      border: 1px solid var(--line);
+      border-left: 4px solid;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin: 12px 0;
+      background: rgba(17, 24, 35, 0.8);
+    }
+
+    .callout strong { color: #fff; }
+
+    .callout.info { border-left-color: #5aa9ff; }
+    .callout.warn { border-left-color: var(--warn); }
+    .callout.success { border-left-color: var(--ok); }
+
+    .code-block {
+      margin: 12px 0 14px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--code);
+    }
+
+    .code-label {
+      font-size: 12px;
+      color: var(--amber-soft);
+      border-bottom: 1px solid var(--line);
+      padding: 8px 12px;
+      background: #0b1118;
+    }
+
+    pre {
+      margin: 0;
+      padding: 12px;
+      overflow: auto;
+      font-size: 13px;
+      line-height: 1.7;
+      color: #d9e2f1;
+    }
+
+    .k { color: #ffb86c; }
+    .t { color: #8be9fd; }
+    .s { color: #f1fa8c; }
+    .c { color: #7f8fa6; }
+    .f { color: #50fa7b; }
+
+    .table-wrap {
+      overflow-x: auto;
+      margin: 12px 0;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 520px;
+    }
+
+    th, td {
+      border: 1px solid var(--line);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th {
+      color: var(--amber-soft);
+      background: #0f161f;
+      font-size: 13px;
+    }
+
+    .flow {
+      border: 1px dashed #4d5e75;
+      border-radius: 10px;
+      padding: 12px;
+      background: #0e1520;
+      overflow-x: auto;
+    }
+
+    .tree {
+      background: #0d131c;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 12px;
+      color: #bcd;
+      font-size: 13px;
+      overflow-x: auto;
+    }
+
+    .yaml-preview {
+      background: #0d131c;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 12px;
+      color: #d2d9e6;
+      font-size: 13px;
+      white-space: pre;
+      overflow-x: auto;
+    }
+
+    @media (max-width: 900px) {
+      .burger { display: inline-block; }
+
+      .layout {
+        grid-template-columns: 1fr;
+      }
+
+      .sidebar {
+        position: fixed;
+        top: var(--header-h);
+        left: -100%;
+        width: min(82vw, 300px);
+        transition: left 0.2s ease;
+        z-index: 15;
+        box-shadow: 8px 0 28px rgba(0, 0, 0, 0.36);
+      }
+
+      .sidebar.open {
+        left: 0;
+      }
+
+      .content {
+        padding: 18px 14px 46px;
+      }
+    }
+  </style>
+</head>
+<body>
+<header class="topbar">
+  <h1 class="topbar__title">Hermes 教学文档 · 07 Agent 核心模块</h1>
+  <button id="burger" class="burger" type="button">目录</button>
+</header>
+
+<div class="layout">
+  <aside id="sidebar" class="sidebar">
+    <h3>快速导航</h3>
+    <a class="nav-link" href="#overview">模块概览</a>
+    <a class="nav-link" href="#architecture">架构定位</a>
+    <a class="nav-link" href="#init">初始化与依赖</a>
+    <a class="nav-link" href="#run-loop">run 主循环</a>
+    <a class="nav-link" href="#process-loop">processUserMessage 闭环</a>
+    <a class="nav-link" href="#tool-exec">executeToolCall 分发</a>
+    <a class="nav-link" href="#pitfalls">易错点与排查</a>
+    <a class="nav-link" href="#practice">练习任务</a>
+  </aside>
+
+  <main class="content">
+    <section id="overview">
+      <h1>Agent 模块概览</h1>
+      <p>
+        本文对应 <code>src/main/java/com/skcto/hermes/agent/Agent.java</code>，讲解 Hermes 的“会话大脑”如何驱动
+        <strong>用户输入 -> 模型响应 -> 工具执行 -> 结果回填</strong> 的完整闭环。
+      </p>
+      <div class="callout success">
+        <strong>学习目标</strong>
+        <p>你会掌握：为什么 Agent 要维护 conversationHistory、为什么工具消息必须按协议顺序写回、以及如何排查 400 工具消息错误。</p>
+      </div>
+      <div class="tree">sk-hermes/
+├─ src/main/java/com/skcto/hermes/
+│  ├─ agent/Agent.java
+│  ├─ http/ModelClient.java
+│  ├─ tool/ToolRegistry.java
+│  ├─ bean/ModelMessage.java
+│  └─ config/HermesConfig.java
+└─ docs/07-agent-module.html</div>
+    </section>
+
+    <section id="architecture">
+      <h2>架构定位</h2>
+      <p class="muted">Agent 不是“模型客户端”，也不是“工具集合”；它负责把两者编排成可持续对话的执行引擎。</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+          <tr><th>模块</th><th>职责</th><th>为什么这样分层</th></tr>
+          </thead>
+          <tbody>
+          <tr><td><code>Agent</code></td><td>会话编排、循环控制、上下文维护</td><td>把流程控制统一在一处，避免工具层耦合模型协议</td></tr>
+          <tr><td><code>ModelClient</code></td><td>HTTP 请求/响应</td><td>网络细节隔离，便于替换模型服务</td></tr>
+          <tr><td><code>ToolRegistry</code></td><td>工具注册与分发</td><td>让 Agent 按名称调用工具，而不是绑定具体实现</td></tr>
+          <tr><td><code>ModelMessage</code></td><td>统一消息协议结构</td><td>保证请求体格式稳定，降低协议错误概率</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="flow"><pre>用户输入
+  |
+  v
+Agent.processUserMessage()
+  |
+  v
+ModelClient.chatCompletion(history, tools)
+  |
+  +--> assistant 含 tool_calls ? ----- 否 -----> 输出最终文本并结束
+  |                  |
+  |                 是
+  |                  |
+  |                  v
+  |           executeToolCall(...) 逐个执行
+  |                  |
+  |                  v
+  +-------- 将 role=tool 结果写回 history --------+
+                     |
+                     v
+               再次请求模型直到无 tool_calls</pre></div>
+    </section>
+
+    <section id="init">
+      <h2>初始化与依赖</h2>
+      <p>初始化最关键的是顺序：先注册工具，再构建 <code>toolsDefinition</code>。如果顺序反了，模型拿不到工具定义，后续“写记忆”就不会真正发生。</p>
+      <div class="code-block">
+        <div class="code-label">Agent.java（构造函数）</div>
+        <pre><span class="k">public</span> <span class="f">Agent</span>(HermesConfig config) {
+    <span class="k">this</span>.config = config;
+    <span class="k">this</span>.modelClient = <span class="k">new</span> ModelClient(config);
+
+    <span class="c">// 为什么先 initialize：先把工具注册进 Registry，后面定义列表才完整</span>
+    ToolRegistry.initialize();
+
+    <span class="c">// 为什么再 build：构建给 LLM 的函数定义 JSON</span>
+    <span class="k">this</span>.toolsDefinition = buildToolsDefinition();
+}</pre>
+      </div>
+
+      <div class="yaml-preview"># 配置预览（概念示例）
+model:
+  baseUrl: https://api.example.com/v1/chat/completions
+  name: gpt-4o-mini
+tools:
+  enabled:
+    - file
+    - memory
+    - shell
+</div>
+
+      <div class="callout info">
+        <strong>为什么要缓存 toolsDefinition？</strong>
+        <p>每次请求都重新拼工具定义会增加开销。Agent 启动时构建一次，后续直接复用，兼顾性能与结构稳定性。</p>
+      </div>
+    </section>
+
+    <section id="run-loop">
+      <h2>run 主循环（CLI REPL）</h2>
+      <p>这是最基础的交互壳层：持续读取输入，遇到 <code>exit</code> 退出。这里看起来简单，但它决定了用户体验是否连贯。</p>
+      <div class="code-block">
+        <div class="code-label">Agent.java（run）</div>
+        <pre><span class="k">public</span> <span class="k">void</span> <span class="f">run</span>() {
+    BufferedReader reader = <span class="k">new</span> BufferedReader(<span class="k">new</span> InputStreamReader(System.in));
+    <span class="k">while</span> (<span class="k">true</span>) {
+        <span class="k">try</span> {
+            System.out.println(<span class="s">"你："</span>);
+            String input = reader.readLine();
+
+            <span class="c">// 为什么先判空：EOF 或异常情况下避免空指针和误处理</span>
+            <span class="k">if</span> (input == <span class="k">null</span>) { <span class="k">continue</span>; }
+
+            <span class="k">if</span> (input.equalsIgnoreCase(<span class="s">"exit"</span>)) { <span class="k">break</span>; }
+            processUserMessage(input);
+        } <span class="k">catch</span> (IOException e) {
+            logger.error(<span class="s">"Error reading input or communicating with model: "</span>, e);
+        }
+    }
+}</pre>
+      </div>
+    </section>
+
+    <section id="process-loop">
+      <h2>processUserMessage 闭环（最核心）</h2>
+      <p>这个方法体现了 Agent 的真正价值：它把“一次用户输入”扩展成“多轮模型-工具协作”直到得到最终答复。</p>
+      <div class="code-block">
+        <div class="code-label">Agent.java（processUserMessage 核心片段）</div>
+        <pre><span class="k">private</span> <span class="k">void</span> <span class="f">processUserMessage</span>(String input) {
+    conversationHistory.add(ModelMessage.user(input));
+
+    <span class="k">while</span> (<span class="k">true</span>) {
+        ChatCompletionResponse response = modelClient.chatCompletion(conversationHistory, toolsDefinition, <span class="k">false</span>);
+        ModelMessage assistantMessage = response.getMessage();
+        <span class="k">if</span> (assistantMessage == <span class="k">null</span>) { <span class="k">break</span>; }
+
+        <span class="c">// 为什么必须先写回 assistant：tool 消息必须跟在带 tool_calls 的 assistant 后面</span>
+        conversationHistory.add(assistantMessage);
+
+        <span class="k">if</span> (response.hasToolCalls()) {
+            <span class="k">for</span> (ToolCall toolCall : assistantMessage.getToolCalls()) {
+                String result = executeToolCall(toolCall);
+                conversationHistory.add(ModelMessage.tool(result, toolCall.getId()));
+            }
+        } <span class="k">else</span> {
+            System.out.println(<span class="s">"\nAI:"</span> + assistantMessage.getContent());
+            <span class="k">break</span>;
+        }
+    }
+}</pre>
+      </div>
+
+      <div class="callout warn">
+        <strong>协议陷阱（高频）</strong>
+        <p>如果你先加 <code>role=tool</code>，但没有在历史中先放入对应的 assistant tool_calls 消息，模型接口会报：<code>Messages with role 'tool' must be a response ...</code>。</p>
+      </div>
+    </section>
+
+    <section id="tool-exec">
+      <h2>executeToolCall：参数解析与分发</h2>
+      <p>工具调用不是直接执行字符串，而是先把 JSON 参数解析成结构化 <code>Map</code>，再交给注册表按名字分发。</p>
+      <div class="code-block">
+        <div class="code-label">Agent.java（executeToolCall）</div>
+        <pre><span class="k">private</span> String <span class="f">executeToolCall</span>(ToolCall toolCall) <span class="k">throws</span> JsonProcessingException {
+    Function function = toolCall.getFunction();
+    String arguments = function.getArguments();
+
+    ObjectMapper mapper = <span class="k">new</span> ObjectMapper();
+
+    <span class="c">// 为什么解析成 Map：统一工具参数结构，降低每个工具重复解析成本</span>
+    Map&lt;String, Object&gt; args = mapper.readValue(arguments, Map.<span class="k">class</span>);
+
+    <span class="c">// 为什么走 registry：按工具名解耦，Agent 不依赖具体工具实现</span>
+    <span class="k">return</span> toolRegistry.dispatch(function.getName(), args);
+}</pre>
+      </div>
+
+      <div class="callout info">
+        <strong>扩展建议</strong>
+        <p>若后续工具参数更复杂，建议引入 schema 校验（required/type），把“参数错误”在本地就拦截掉，而不是让模型回合浪费在报错上。</p>
+      </div>
+    </section>
+
+    <section id="pitfalls">
+      <h2>易错点与排查清单</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+          <tr><th>现象</th><th>根因</th><th>排查动作</th></tr>
+          </thead>
+          <tbody>
+          <tr>
+            <td>工具看似执行，但接口 400</td>
+            <td>tool 消息顺序不合法</td>
+            <td>检查 history 是否为 user -> assistant(tool_calls) -> tool</td>
+          </tr>
+          <tr>
+            <td>模型从不触发工具</td>
+            <td>toolsDefinition 为空或构建过早</td>
+            <td>确认 <code>ToolRegistry.initialize()</code> 先于 <code>buildToolsDefinition()</code></td>
+          </tr>
+          <tr>
+            <td>看起来注册了工具，但模型仍然“不会用工具”</td>
+            <td>初始化顺序写反，先构建定义后注册工具</td>
+            <td>检查构造函数中是否保留“先 initialize，再 build”这一顺序</td>
+          </tr>
+          <tr>
+            <td>参数解析异常</td>
+            <td>arguments 非法 JSON</td>
+            <td>记录原始 arguments，增加安全解析和错误回显</td>
+          </tr>
+          <tr>
+            <td>上下文质量下降</td>
+            <td>assistant 回复未写入 history</td>
+            <td>确保每轮 assistant message 都被 append</td>
+          </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout warn">
+        <strong>初始化顺序示例（务必保留）</strong>
+        <div class="code-block">
+          <div class="code-label">Agent.java（构造函数关键片段）</div>
+          <pre><span class="c">// 构建晚于工具注册表</span>
+this.toolsDefinition = buildToolsDefinition();</pre>
+        </div>
+      </div>
+
+      <div class="callout success">
+        <strong>推荐日志策略</strong>
+        <p>至少记录：工具名、tool_call_id、参数摘要、执行耗时、返回摘要。排查问题时能快速定位“是模型决策问题还是工具执行问题”。</p>
+      </div>
+    </section>
+
+    <section id="practice">
+      <h2>练习任务（从会看代码到会改代码）</h2>
+      <ol>
+        <li>给 <code>processUserMessage</code> 增加最大循环次数（例如 8 次）防止意外死循环。</li>
+        <li>给 <code>executeToolCall</code> 加参数校验，缺失必填字段时返回结构化错误 JSON。</li>
+        <li>把工具调用日志抽到独立方法，统一打印规范。</li>
+      </ol>
+      <p class="muted">完成后，建议继续阅读：<code>docs/06-memory-module.html</code>（记忆系统）和 <code>docs/03-picocli-intro.html</code>（CLI 入口架构）。</p>
+    </section>
+  </main>
+</div>
+
+<script>
+  const sidebar = document.getElementById('sidebar');
+  const burger = document.getElementById('burger');
+  const links = document.querySelectorAll('.nav-link');
+  const sections = document.querySelectorAll('section[id]');
+
+  burger.addEventListener('click', () => {
+    sidebar.classList.toggle('open');
+  });
+
+  function setActiveLink() {
+    const y = window.scrollY + 100;
+    let currentId = '';
+
+    sections.forEach((sec) => {
+      if (y >= sec.offsetTop && y < sec.offsetTop + sec.offsetHeight) {
+        currentId = sec.id;
+      }
+    });
+
+    links.forEach((a) => {
+      a.classList.toggle('active', a.getAttribute('href') === '#' + currentId);
+    });
+  }
+
+  window.addEventListener('scroll', setActiveLink);
+  window.addEventListener('load', setActiveLink);
+
+  links.forEach((a) => {
+    a.addEventListener('click', () => {
+      if (window.innerWidth <= 900) {
+        sidebar.classList.remove('open');
+      }
+    });
+  });
+</script>
+</body>
+</html>
+
