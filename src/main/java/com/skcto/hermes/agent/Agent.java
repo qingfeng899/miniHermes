@@ -115,6 +115,8 @@ public class Agent {
         BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
         //注入系统提示词
         conversationHistory.add(ModelMessage.system(buildSystemPrompt()));
+
+        boolean completed = true;
         //循环
         while (true) {
             try {
@@ -128,17 +130,23 @@ public class Agent {
 
                 if (input.equalsIgnoreCase("exit")) {
                     System.out.println("正在退出");
-                    endSession(true);
                     break;
                 }
 
                 //处理用户问题
-                processUserMessage(input);
+                if (!processUserMessage(input)) {
+                    completed = false;
+                    break;
+                }
 
             } catch (IOException e) {
                 logger.error("Error reading input or communicating with model: ", e);
+                completed = false;
+                break;
             }
         }
+
+        endSession(completed);
         System.out.println("Bye~");
 
     }
@@ -148,8 +156,10 @@ public class Agent {
      *
      * <p>流程：用户消息入历史 → 请求模型 → 若返回 tool_calls 则执行工具并回填结果
      * → 再次请求 → 重复直到模型返回纯文本回复。</p>
+     *
+     * @return true 正常结束，false 超过最大工具调用轮次被强制终止
      */
-    private void processUserMessage(String input) {
+    private boolean processUserMessage(String input) {
         conversationHistory.add(ModelMessage.user(input));
 
         int round = 0;
@@ -180,7 +190,8 @@ public class Agent {
                     //没有工具调用
                     String content = assistentMessage.getContent();
                     System.out.println("\nAI:" + content);
-                    break;
+                    persistSession();
+                    return true;
                 }
 
             } catch (IOException e) {
@@ -188,11 +199,10 @@ public class Agent {
             }
         }
 
-        if (round >= MAX_TOOL_ROUNDS) {
-            logger.warn("工具调用已达最大轮次 {}，强制终止当前对话", MAX_TOOL_ROUNDS);
-        }
-
+        logger.warn("工具调用已达最大轮次 {}，强制终止当前对话", MAX_TOOL_ROUNDS);
+        //提前持久化
         persistSession();
+        return false;
 
     }
 
