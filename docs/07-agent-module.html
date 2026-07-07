@@ -298,7 +298,7 @@
     <section id="overview">
       <h1>Agent 模块概览</h1>
       <p>
-        本文对应 <code>src/main/java/com/skcto/hermes/agent/Agent.java</code>，讲解 Hermes 的“会话大脑”如何驱动
+        本文对应 <code>src/main/java/com/skcto/hermes/agent/Agent.java</code>，讲解 Hermes 的"会话大脑"如何驱动
         <strong>用户输入 -> 模型响应 -> 工具执行 -> 结果回填</strong> 的完整闭环。
       </p>
       <div class="callout success">
@@ -317,7 +317,7 @@
 
     <section id="architecture">
       <h2>架构定位</h2>
-      <p class="muted">Agent 不是“模型客户端”，也不是“工具集合”；它负责把两者编排成可持续对话的执行引擎。</p>
+      <p class="muted">Agent 不是"模型客户端"，也不是"工具集合"；它负责把两者编排成可持续对话的执行引擎。</p>
       <div class="table-wrap">
         <table>
           <thead>
@@ -356,17 +356,30 @@ ModelClient.chatCompletion(history, tools)
 
     <section id="init">
       <h2>初始化与依赖</h2>
-      <p>初始化最关键的是顺序：先注册工具，再构建 <code>toolsDefinition</code>。如果顺序反了，模型拿不到工具定义，后续“写记忆”就不会真正发生。</p>
+      <p>
+        <code>ToolRegistry</code> 采用<strong>饿汉式单例 + 构造器内注册</strong>：类加载时 JVM 创建唯一实例，
+        私有构造器自动调用 <code>FileTool.registerTo(this)</code> 和 <code>MemoryTool.registerTo(this)</code>，
+        <code>getInstance()</code> 返回时一定是已初始化完毕的状态。
+      </p>
       <div class="code-block">
-        <div class="code-label">Agent.java（构造函数）</div>
+        <div class="code-label">ToolRegistry.java（静态初始化）</div>
+        <pre><span class="k">private</span> <span class="k">static</span> <span class="k">final</span> ToolRegistry instance = <span class="k">new</span> ToolRegistry();
+
+<span class="k">private</span> <span class="f">ToolRegistry</span>() {
+    <span class="c">// 为什么放构造器：JVM 保证静态初始化只执行一次，天然线程安全</span>
+    <span class="c">// 拿到单例时一定是已初始化完成的状态，彻底消除时序问题</span>
+    FileTool.registerTo(<span class="k">this</span>);
+    MemoryTool.registerTo(<span class="k">this</span>);
+}</pre>
+      </div>
+
+      <div class="code-block">
+        <div class="code-label">Agent.java（构造函数 — 简化后）</div>
         <pre><span class="k">public</span> <span class="f">Agent</span>(HermesConfig config) {
     <span class="k">this</span>.config = config;
     <span class="k">this</span>.modelClient = <span class="k">new</span> ModelClient(config);
 
-    <span class="c">// 为什么先 initialize：先把工具注册进 Registry，后面定义列表才完整</span>
-    ToolRegistry.initialize();
-
-    <span class="c">// 为什么再 build：构建给 LLM 的函数定义 JSON</span>
+    <span class="c">// ToolRegistry 已在类加载时完成工具注册，直接构建定义即可</span>
     <span class="k">this</span>.toolsDefinition = buildToolsDefinition();
 }</pre>
       </div>
@@ -385,6 +398,17 @@ tools:
       <div class="callout info">
         <strong>为什么要缓存 toolsDefinition？</strong>
         <p>每次请求都重新拼工具定义会增加开销。Agent 启动时构建一次，后续直接复用，兼顾性能与结构稳定性。</p>
+      </div>
+
+      <div class="callout success">
+        <strong>设计优点：静态初始化 vs 手动 initialize()</strong>
+        <table style="margin-top:8px">
+          <tr><th>维度</th><th>手动 initialize()</th><th>构造器内注册（当前）</th></tr>
+          <tr><td>时序安全</td><td>依赖调用者记住调用顺序</td><td>JVM 保证，拿到即已初始化</td></tr>
+          <tr><td>线程安全</td><td>需额外同步手段</td><td>类加载机制天然保证</td></tr>
+          <tr><td>调用者负担</td><td>Agent 必须调用 initialize()</td><td>Agent 无需关心初始化</td></tr>
+          <tr><td>封装性</td><td>初始化职责外泄</td><td>注册是 ToolRegistry 自身职责</td></tr>
+        </table>
       </div>
     </section>
 
@@ -415,7 +439,7 @@ tools:
 
     <section id="process-loop">
       <h2>processUserMessage 闭环（最核心）</h2>
-      <p>这个方法体现了 Agent 的真正价值：它把“一次用户输入”扩展成“多轮模型-工具协作”直到得到最终答复。</p>
+      <p>这个方法体现了 Agent 的真正价值：它把"一次用户输入"扩展成"多轮模型-工具协作"直到得到最终答复。</p>
       <div class="code-block">
         <div class="code-label">Agent.java（processUserMessage 核心片段）</div>
         <pre><span class="k">private</span> <span class="k">void</span> <span class="f">processUserMessage</span>(String input) {
@@ -469,7 +493,7 @@ tools:
 
       <div class="callout info">
         <strong>扩展建议</strong>
-        <p>若后续工具参数更复杂，建议引入 schema 校验（required/type），把“参数错误”在本地就拦截掉，而不是让模型回合浪费在报错上。</p>
+        <p>若后续工具参数更复杂，建议引入 schema 校验（required/type），把"参数错误"在本地就拦截掉，而不是让模型回合浪费在报错上。</p>
       </div>
     </section>
 
@@ -489,12 +513,12 @@ tools:
           <tr>
             <td>模型从不触发工具</td>
             <td>toolsDefinition 为空或构建过早</td>
-            <td>确认 <code>ToolRegistry.initialize()</code> 先于 <code>buildToolsDefinition()</code></td>
+            <td>确认 <code>ToolRegistry</code> 类已加载（静态初始化自动注册工具）</td>
           </tr>
           <tr>
-            <td>看起来注册了工具，但模型仍然“不会用工具”</td>
-            <td>初始化顺序写反，先构建定义后注册工具</td>
-            <td>检查构造函数中是否保留“先 initialize，再 build”这一顺序</td>
+            <td>工具注册表看起来是空的</td>
+            <td>ToolRegistry 类未被加载（未触发静态初始化）</td>
+            <td>确保在 Agent 构造前已有对 <code>ToolRegistry.getInstance()</code> 的引用</td>
           </tr>
           <tr>
             <td>参数解析异常</td>
@@ -510,18 +534,16 @@ tools:
         </table>
       </div>
 
-      <div class="callout warn">
-        <strong>初始化顺序示例（务必保留）</strong>
-        <div class="code-block">
-          <div class="code-label">Agent.java（构造函数关键片段）</div>
-          <pre><span class="c">// 构建晚于工具注册表</span>
-this.toolsDefinition = buildToolsDefinition();</pre>
-        </div>
+      <div class="callout success">
+        <strong>初始化安全：不再需要手动管理顺序</strong>
+        <p>由于 <code>ToolRegistry</code> 在私有构造器中完成工具注册（JVM 类加载时自动触发），
+        Agent 构造器只需一行 <code>this.toolsDefinition = buildToolsDefinition()</code>，
+        不再需要担心"先 initialize 还是先 build"的时序问题。</p>
       </div>
 
       <div class="callout success">
         <strong>推荐日志策略</strong>
-        <p>至少记录：工具名、tool_call_id、参数摘要、执行耗时、返回摘要。排查问题时能快速定位“是模型决策问题还是工具执行问题”。</p>
+        <p>至少记录：工具名、tool_call_id、参数摘要、执行耗时、返回摘要。排查问题时能快速定位"是模型决策问题还是工具执行问题"。</p>
       </div>
     </section>
 

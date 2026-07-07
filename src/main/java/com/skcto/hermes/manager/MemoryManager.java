@@ -77,13 +77,11 @@ public class MemoryManager {
         this.memoryFile = memoriesDir.resolve("MEMORY.md");//利用resolvs函数解析并拼接路径
         this.userFile = memoriesDir.resolve("USER.md");
 
-        //若没有memoriesDir则创建目录
-        if (Files.notExists(this.memoriesDir)) {
-            try {
-                Files.createDirectory(memoriesDir);
-            } catch (IOException e) {
-                throw new RuntimeException(e);
-            }
+        //不存在就创建memoriesDir
+        try {
+            Files.createDirectories(memoriesDir);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
         }
 
         //创建对象时加载记忆
@@ -92,6 +90,11 @@ public class MemoryManager {
     }
 
 
+    /**
+     * 从磁盘中加载到内存{@link #systemPromptSnapshot}
+     *
+     * <p>调用{@link #renderBlock(String, List)}渲染为md，后再加载</p>
+     */
     private void loadFromDisk() {
         lock.readLock().lock();
         try {
@@ -180,7 +183,7 @@ public class MemoryManager {
      *  第二行内容（仍属于同一列表项）
      * }</pre>
      *
-     * @param category 记忆分类名称（如 "user"、"feedback"、"project"），
+     * @param category 记忆分类名称（如 "user"、"memory"），
      *                 首字母将被大写后用于生成标题
      * @param entries  该分类下的记忆条目列表，每个条目可包含换行符以表达多行内容
      * @return 渲染后的 Markdown 文本；若 {@code entries} 为空，则返回空字符串
@@ -330,7 +333,7 @@ public class MemoryManager {
 
     /**
      * 获取markdown格式的记忆快照
-     * <p>提取存储在{@code systemPromptSnapshot}中的文本块</p>
+     * <p>提取存储在{@link  #systemPromptSnapshot}中的文本块</p>
      * @return markdown格式字符串
      */
     public String getSystemPromptSnapshot() {

@@ -1,5 +1,6 @@
 package com.skcto.hermes.http;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -239,5 +240,105 @@ public class ModelClient {
         }
 
         return result;
+    }
+
+    // ======================== 知识提取模型调用 ========================
+
+    /**
+     * <b>调用模型进行知识提取</b>。
+     *
+     * <p>与 {@link #chatCompletion(List, List, boolean)} 不同，本方法专为知识提取场景设计：
+     * 只发一条用户消息（prompt），不含 system 消息和工具定义，不使用流式响应，
+     * 直接返回模型生成的纯文本内容。</p>
+     *
+     * <p>请求构建流程：</p>
+     * <ol>
+     *     <li>构建请求体 JSON：设置 model、构造单条 user 消息、注入 max_tokens 和 temperature</li>
+     *     <li>拼接 API 地址：baseUrl + {@code /chat/completions}</li>
+     *     <li>发送 POST 请求，从响应的 {@code choices[0].message.content} 中提取文本</li>
+     * </ol>
+     *
+     * <p>调用方：{@link com.skcto.hermes.extract.KnowledgeExtractor#callExtractionModel(String)}，
+     * 使用较低的 temperature（{@code 0.3}）和适中的 max_tokens（{@code 2000}）
+     * 以获得稳定、准确的提取结果。</p>
+     *
+     * @param prompt      提取提示词，直接作为 user 消息发送给模型
+     * @param maxTokens   模型最大输出 token 数，防止响应过长
+     * @param temperature 生成温度（0.0~1.0），越低越稳定，适合提取场景
+     * @return 模型生成的纯文本提取结果；网络异常或响应为空时返回空字符串
+     */
+    public String callExtractionModel(String prompt, int maxTokens, double temperature) {
+        logger.info("LLM调用知识提取方法");
+
+        // 构建请求体 JSON
+        ObjectNode requestBody = objectMapper.createObjectNode();
+        requestBody.put("model", config.getCurrentModel());
+
+        // 构造消息数组：知识提取只需要一条 user 消息，不含 system/tool 消息
+        ArrayNode messagesArray = objectMapper.createArrayNode();
+        ObjectNode messageObject = objectMapper.createObjectNode();
+        messageObject.put("role", "user");
+        messageObject.put("content", prompt);
+        messagesArray.add(messageObject);
+
+        requestBody.set("messages", messagesArray);
+
+        // 设置生成参数：max_tokens 控制输出长度，temperature 控制随机性
+        requestBody.put("max_tokens", maxTokens);
+        requestBody.put("temperature", temperature);
+
+        // 将 JSON 请求体序列化为 OkHttp RequestBody
+        RequestBody body;
+        try {
+            body = RequestBody.create(objectMapper.writeValueAsString(requestBody), JSON_MEDIA_TYPE);
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        String baseUrl = config.getBaseUrl();
+        String apiKey = config.getApiKey();
+
+        // 拼接 API 地址：baseUrl + /chat/completions
+        HttpUrl baseHttpUrl = HttpUrl.parse(baseUrl);
+        if (baseHttpUrl == null) {
+            throw new IllegalArgumentException("Base URL 格式非法: " + baseUrl);
+        }
+        HttpUrl url = baseHttpUrl.newBuilder()
+                .addPathSegment("chat")
+                .addPathSegment("completions")
+                .build();
+
+        // 构建 HTTP POST 请求，携带 Bearer 认证头
+        Request request = new Request.Builder()
+                .header("Authorization", "Bearer " + apiKey)
+                .url(url)
+                .post(body)
+                .build();
+
+        // 执行请求并解析响应
+        try (Response response = httpClient.newCall(request).execute()) {
+            // 检查 HTTP 状态码，非 2xx 时读取错误体并抛出异常
+            if (!response.isSuccessful()) {
+                String errorBody = response.body() != null ? response.body().string() : "Unknown error";
+                throw new IOException("Extraction API error: " + response.code() + " - " + errorBody);
+            }
+
+            // 解析响应 JSON：choices[0].message.content
+            String responseBody = response.body().string();
+            JsonNode responseJsonNode = objectMapper.readTree(responseBody);
+            JsonNode choices = responseJsonNode.get("choices");
+
+            JsonNode firstChoice = choices.get(0);
+            JsonNode messageNode = firstChoice.get("message");
+
+            // 提取模型生成的纯文本内容
+            if (messageNode != null && messageNode.has("content")) {
+                return messageNode.get("content").asText();
+            }
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        // 响应无内容时返回空字符串，由上游 KnowledgeExtractor 处理
+        return "";
     }
 }

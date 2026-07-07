@@ -47,7 +47,9 @@ public class ToolRegistry {
     private final Map<String, ToolEntry>  tools = new HashMap<>();
 
     private ToolRegistry() {
-        // 私有构造函数，防止外部实例化
+        //构造时注册工具
+        FileTool.registerTo(this);
+        MemoryTool.registerTo(this);
     }
 
     /**
@@ -175,20 +177,4 @@ public class ToolRegistry {
         return result;
     }
 
-    /**
-     * 初始化工具注册表，注册所有内置工具。
-     *
-     * <p>在应用启动时调用一次，将 {@link FileTool} 和 {@link MemoryTool}
-     * 中的所有工具注册到单例实例中，使 LLM 可通过工具调用使用这些能力。
-     *
-     * <p>注册的工具集：
-     * <ul>
-     *   <li><b>文件操作</b> — read_file, write_file, search_files, grep_files</li>
-     *   <li><b>记忆管理</b> — memory_save, memory_search, memory_get, memory_delete, memory_replace</li>
-     * </ul>
-     */
-    public static void initialize(){
-        FileTool.registerTo(instance);
-        MemoryTool.registerTo(instance);
-    }
 }

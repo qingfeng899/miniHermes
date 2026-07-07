@@ -1,0 +1,628 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>08 - KnowledgeExtractor 教学</title>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --bg-soft: #111823;
+      --bg-panel: #121a26;
+      --line: #263241;
+      --text: #d7dfeb;
+      --text-soft: #9aa8bc;
+      --amber: #ffb454;
+      --amber-soft: #ffd7a1;
+      --ok: #2ccf8a;
+      --warn: #ff9f43;
+      --danger: #ff6b6b;
+      --code: #0f141d;
+      --header-h: 56px;
+      --sidebar-w: 290px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.75;
+    }
+    code, pre { font-family: "JetBrains Mono", "Cascadia Code", "Consolas", monospace; }
+
+    .topbar {
+      position: fixed;
+      inset: 0 0 auto 0;
+      height: var(--header-h);
+      border-bottom: 1px solid var(--line);
+      background: rgba(11, 15, 20, 0.96);
+      backdrop-filter: blur(6px);
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+    }
+    .topbar__title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+      color: var(--amber-soft);
+    }
+    .burger {
+      display: none;
+      border: 1px solid var(--line);
+      background: var(--bg-soft);
+      color: var(--amber-soft);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: var(--sidebar-w) 1fr;
+      margin-top: var(--header-h);
+      min-height: calc(100vh - var(--header-h));
+    }
+    .sidebar {
+      position: sticky;
+      top: var(--header-h);
+      height: calc(100vh - var(--header-h));
+      overflow: auto;
+      border-right: 1px solid var(--line);
+      background: var(--bg-soft);
+      padding: 18px 14px 28px;
+    }
+    .sidebar h3 {
+      margin: 0 0 8px;
+      color: var(--amber-soft);
+      font-size: 13px;
+      letter-spacing: .4px;
+    }
+    .sidebar a {
+      display: block;
+      color: var(--text-soft);
+      text-decoration: none;
+      border-left: 2px solid transparent;
+      padding: 6px 8px;
+      border-radius: 0 8px 8px 0;
+      font-size: 13px;
+      margin-bottom: 4px;
+      transition: all .2s ease;
+    }
+    .sidebar a:hover { color: var(--amber-soft); background: rgba(255, 180, 84, .08); }
+    .sidebar a.active { color: var(--amber-soft); border-left-color: var(--amber); background: rgba(255, 180, 84, .12); }
+
+    .content {
+      padding: 24px 34px 60px;
+      max-width: 1120px;
+    }
+    section {
+      background: var(--bg-panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 20px;
+      margin-bottom: 18px;
+    }
+    h1, h2, h3 { margin-top: 0; }
+    h1 { color: var(--amber-soft); font-size: 26px; margin-bottom: 6px; }
+    h2 { color: var(--amber-soft); font-size: 20px; margin-bottom: 10px; }
+    h3 { color: var(--amber-soft); font-size: 16px; margin-bottom: 10px; }
+    p { margin: 8px 0; }
+    .muted { color: var(--text-soft); }
+    .callout {
+      border: 1px solid var(--line);
+      border-left: 4px solid;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin: 12px 0;
+      background: rgba(17, 24, 35, .8);
+    }
+    .callout strong { color: #fff; }
+    .callout.info { border-left-color: #5aa9ff; }
+    .callout.warn { border-left-color: var(--warn); }
+    .callout.success { border-left-color: var(--ok); }
+
+    .code-block {
+      margin: 12px 0 14px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--code);
+    }
+    .code-label {
+      font-size: 12px;
+      color: var(--amber-soft);
+      border-bottom: 1px solid var(--line);
+      padding: 8px 12px;
+      background: #0b1118;
+    }
+    pre {
+      margin: 0;
+      padding: 12px;
+      overflow: auto;
+      font-size: 13px;
+      line-height: 1.7;
+      color: #d9e2f1;
+    }
+
+    .k { color: #ffb86c; }
+    .t { color: #8be9fd; }
+    .s { color: #f1fa8c; }
+    .c { color: #7f8fa6; }
+    .f { color: #50fa7b; }
+    .m { color: #bd93f9; }
+
+    .table-wrap { overflow-x: auto; margin: 12px 0; }
+    table { width: 100%; border-collapse: collapse; min-width: 640px; }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { color: var(--amber-soft); background: #0f161f; font-size: 13px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+    .mini-card {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px;
+      background: rgba(13, 20, 29, .88);
+    }
+    .mini-card h4 { margin: 0 0 8px; color: var(--amber-soft); font-size: 14px; }
+
+    .flow {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .flow__item {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px;
+      background: rgba(17, 24, 35, .84);
+      min-height: 110px;
+    }
+    .flow__tag { color: var(--amber-soft); font-size: 12px; margin-bottom: 6px; }
+    .flow__title { font-size: 14px; font-weight: 650; margin-bottom: 6px; }
+    .flow__desc { color: var(--text-soft); font-size: 13px; }
+
+    .flowchart {
+      margin-top: 14px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: linear-gradient(180deg, rgba(15, 21, 30, .96), rgba(10, 15, 22, .98));
+      padding: 18px;
+      overflow-x: auto;
+    }
+    .flowchart__canvas {
+      min-width: 900px;
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+    .flow-step {
+      display: grid;
+      grid-template-columns: 1fr;
+      justify-items: center;
+      gap: 10px;
+    }
+    .node {
+      position: relative;
+      border: 1px solid rgba(255, 180, 84, .22);
+      background: rgba(17, 24, 35, .9);
+      border-radius: 14px;
+      padding: 14px 14px 13px;
+      box-shadow: 0 12px 24px rgba(0, 0, 0, .18);
+      width: min(720px, 100%);
+    }
+    .node::before {
+      content: attr(data-step);
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .4px;
+      color: var(--amber-soft);
+      background: rgba(255, 180, 84, .10);
+      border: 1px solid rgba(255, 180, 84, .18);
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-bottom: 8px;
+    }
+    .node__title { font-size: 15px; font-weight: 700; color: #fff; margin-bottom: 6px; }
+    .node__text { font-size: 13px; color: var(--text-soft); line-height: 1.65; }
+    .arrow {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--amber);
+      font-size: 26px;
+      font-weight: 700;
+      text-shadow: 0 0 18px rgba(255, 180, 84, .25);
+      line-height: 1;
+    }
+    .branch {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      width: 100%;
+    }
+    .branch .node {
+      min-height: 120px;
+    }
+    .branch-connector {
+      display: flex;
+      justify-content: center;
+      color: var(--amber);
+      font-size: 20px;
+      margin-top: -2px;
+    }
+    .branch-wrap {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+      align-items: center;
+    }
+    .branch-label {
+      text-align: center;
+      color: var(--amber-soft);
+      font-size: 12px;
+      letter-spacing: .5px;
+      text-transform: uppercase;
+    }
+
+    .filetree {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: rgba(13, 20, 29, .88);
+      padding: 12px;
+      font-family: "JetBrains Mono", "Consolas", monospace;
+      font-size: 13px;
+      color: #d9e2f1;
+      white-space: pre-wrap;
+    }
+
+    .keyword-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .chip {
+      border: 1px solid rgba(255, 180, 84, .25);
+      background: rgba(255, 180, 84, .08);
+      color: var(--amber-soft);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+    }
+
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar {
+        position: fixed;
+        left: 0;
+        top: var(--header-h);
+        bottom: 0;
+        width: min(88vw, var(--sidebar-w));
+        transform: translateX(-100%);
+        transition: transform .25s ease;
+        z-index: 15;
+      }
+      .sidebar.open { transform: translateX(0); }
+      .burger { display: inline-block; }
+      .content { padding: 20px 16px 48px; }
+      .flow, .grid-2 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <button class="burger" id="burger">☰</button>
+    <h1 class="topbar__title">08 - KnowledgeExtractor 教学</h1>
+    <div class="muted">知识提取 / 记忆沉淀 / 技能归纳</div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <h3>章节导航</h3>
+      <a href="#overview">1. 模块概览</a>
+      <a href="#role">2. 在系统中的位置</a>
+      <a href="#flow">3. 核心流程</a>
+      <a href="#constructor">4. 字段与构造器</a>
+      <a href="#session-end">5. 会话结束入口</a>
+      <a href="#memory-rule">6. 词库记忆规则</a>
+      <a href="#insight">7. 洞察提取</a>
+      <a href="#skill">8. 技能提取</a>
+      <a href="#integration">9. 与其他模块协作</a>
+      <a href="#code">10. 代码阅读顺序</a>
+    </aside>
+
+    <main class="content">
+      <section id="overview">
+        <h1>KnowledgeExtractor</h1>
+        <p class="muted">这个类负责“会话结束后的二次加工”：把对话里有价值的内容提炼成洞察、记忆和技能候选。</p>
+        <div class="callout info">
+          <strong>定位：</strong>它不是聊天回复生成器，而是一个后处理器。输入是对话，输出是结构化知识。
+        </div>
+        <div class="table-wrap">
+          <table>
+            <tr><th>职责</th><th>说明</th></tr>
+            <tr><td>提取洞察</td><td>把整段对话交给模型，生成可保存的关键事实。</td></tr>
+            <tr><td>筛选记忆</td><td>使用关键词词库判断洞察是否值得写入长期记忆。</td></tr>
+            <tr><td>抽象技能</td><td>把重复可复用的工作流整理成技能候选。</td></tr>
+          </table>
+        </div>
+      </section>
+
+      <section id="role">
+        <h2>它在系统中的位置</h2>
+        <div class="filetree">src/main/java/com/skcto/hermes/
+├── extract/
+│   └── KnowledgeExtractor.java   ← 本页主角
+├── manager/
+│   └── MemoryManager.java        ← 负责真正写入记忆
+├── http/
+│   └── ModelClient.java          ← 负责调用大模型
+└── bean/
+    └── ExtractionResult.java     ← 存放提取结果</div>
+        <div class="callout success">
+          <strong>协作方式：</strong>KnowledgeExtractor 负责决策，MemoryManager 负责落盘，ModelClient 负责请求模型，ExtractionResult 负责装结果。
+        </div>
+      </section>
+
+      <section id="flow">
+        <h2>核心流程</h2>
+        <div class="flowchart">
+          <div class="flowchart__canvas">
+            <div class="flow-step">
+              <div class="node" data-step="Step 1">
+                <div class="node__title">会话结束</div>
+                <div class="node__text">收到消息列表，先检查会话长度是否满足提取门槛。</div>
+              </div>
+              <div class="arrow">↓</div>
+            </div>
+            <div class="flow-step">
+              <div class="node" data-step="Step 2">
+                <div class="node__title">格式化对话</div>
+                <div class="node__text">把多条 <code>ModelMessage</code> 拼成模型更容易理解的纯文本上下文。</div>
+              </div>
+              <div class="arrow">↓</div>
+            </div>
+            <div class="flow-step">
+              <div class="node" data-step="Step 3">
+                <div class="node__title">调用 LLM 提取洞察</div>
+                <div class="node__text">通过 <code>ModelClient</code> 生成关键事实，准备进入解析阶段。</div>
+              </div>
+              <div class="arrow">↓</div>
+            </div>
+            <div class="flow-step">
+              <div class="node" data-step="Step 4">
+                <div class="node__title">解析响应</div>
+                <div class="node__text">清理编号、过滤太短的内容，留下可进入知识层的候选洞察。</div>
+              </div>
+              <div class="arrow">↓</div>
+            </div>
+
+            <div class="branch-wrap">
+              <div class="branch-label">分支处理</div>
+              <div class="branch">
+                <div class="node" data-step="Memory">
+                  <div class="node__title">判断是否值得保存</div>
+                  <div class="node__text">命中词库、长度足够、不是 summary/overview 时，写入 <code>MemoryManager</code>。</div>
+                </div>
+                <div class="node" data-step="Skill">
+                  <div class="node__title">检测技能模式</div>
+                  <div class="node__text">满足工具调用≥3、用户消息≥2、总消息≥6 后，再请求 LLM 生成技能文档。</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="flow-step">
+              <div class="arrow">↓</div>
+              <div class="node" data-step="Result">
+                <div class="node__title">返回 ExtractionResult</div>
+                <div class="node__text">最终结果包含洞察列表、已保存记忆列表和技能候选文本，供后续模块继续处理。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="flow">
+          <div class="flow__item">
+            <div class="flow__tag">阶段 A</div>
+            <div class="flow__title">输入预处理</div>
+            <div class="flow__desc">会话结束后先做长度检查与文本格式化。</div>
+          </div>
+          <div class="flow__item">
+            <div class="flow__tag">阶段 B</div>
+            <div class="flow__title">知识抽取</div>
+            <div class="flow__desc">通过 LLM 提取洞察，再做低价值过滤。</div>
+          </div>
+          <div class="flow__item">
+            <div class="flow__tag">阶段 C</div>
+            <div class="flow__title">记忆沉淀</div>
+            <div class="flow__desc">符合词库规则的洞察进入长期记忆。</div>
+          </div>
+          <div class="flow__item">
+            <div class="flow__tag">阶段 D</div>
+            <div class="flow__title">技能归纳</div>
+            <div class="flow__desc">满足工作流条件时生成可复用技能文档。</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="constructor">
+        <h2>字段与构造器</h2>
+        <div class="grid-2">
+          <div class="mini-card">
+            <h4>关键字段</h4>
+            <p><code>MEMORY_KEYWORDS</code>：记忆词库。</p>
+            <p><code>autoExtractEnabled</code>：是否自动提取。</p>
+            <p><code>maxInsightsPerSession</code>：单次最多保留几条洞察。</p>
+            <p><code>minMessagesForExtraction</code>：最少消息数门槛。</p>
+          </div>
+          <div class="mini-card">
+            <h4>构造器注入</h4>
+            <p>构造器只接收 <code>MemoryManager</code> 和 <code>HermesConfig</code>。</p>
+            <p>然后内部创建 <code>ModelClient</code>，让提取逻辑保持封装。</p>
+          </div>
+        </div>
+        <div class="code-block">
+          <div class="code-label">构造器示意</div>
+          <pre><span class="k">public</span> <span class="f">KnowledgeExtractor</span>(<span class="t">MemoryManager</span> memoryManager, <span class="t">HermesConfig</span> hermesConfig) {
+    <span class="c">// 记忆层由外部传入，方便复用与测试</span>
+    <span class="k">this</span>.memoryManager = memoryManager;
+    <span class="k">this</span>.hermesConfig = hermesConfig;
+
+    <span class="c">// 提取器自己负责创建模型客户端</span>
+    <span class="k">this</span>.modelClient = <span class="k">new</span> <span class="f">ModelClient</span>(hermesConfig);
+}</pre>
+        </div>
+      </section>
+
+      <section id="session-end">
+        <h2>会话结束入口：onSessionEnd()</h2>
+        <div class="callout warn">
+          <strong>注意：</strong>如果消息数不够，方法会直接返回 <code>ExtractionResult.empty()</code>，避免浪费模型调用。
+        </div>
+        <div class="code-block">
+          <div class="code-label">核心流程</div>
+          <pre><span class="k">public</span> <span class="t">ExtractionResult</span> <span class="f">onSessionEnd</span>(<span class="t">String</span> sessionId, <span class="t">List</span>&lt;<span class="t">ModelMessage</span>&gt; messages) {
+    <span class="k">if</span> (!autoExtractEnabled || messages.size() &lt; minMessagesForExtraction) {
+        <span class="k">return</span> <span class="t">ExtractionResult</span>.<span class="f">empty</span>();
+    }
+
+    <span class="t">ExtractionResult</span> result = <span class="k">new</span> <span class="t">ExtractionResult</span>();
+    <span class="t">List</span>&lt;<span class="t">String</span>&gt; insights = <span class="f">extractInsights</span>(messages);
+    result.<span class="f">setInsights</span>(insights);
+
+    <span class="k">for</span> (<span class="t">String</span> insight : insights) {
+        <span class="k">if</span> (<span class="f">shouldSaveToMemory</span>(insight)) {
+            memoryManager.<span class="f">addMemory</span>(insight);
+            result.<span class="f">addMemorySaved</span>(insight);
+        }
+    }
+
+    <span class="t">Optional</span>&lt;<span class="t">String</span>&gt; skill = <span class="f">extractSkillPattern</span>(messages);
+    skill.<span class="f">ifPresent</span>(result::<span class="f">setSkillCandidate</span>);
+    <span class="k">return</span> result;
+}</pre>
+        </div>
+      </section>
+
+      <section id="memory-rule">
+        <h2>词库记忆规则</h2>
+        <p>这个模块的一个重要特点是：不是所有洞察都存记忆，只有命中词库的才保存。</p>
+        <div class="keyword-list">
+          <span class="chip">key</span><span class="chip">important</span><span class="chip">user</span>
+          <span class="chip">preference</span><span class="chip">requirement</span><span class="chip">decision</span>
+          <span class="chip">config</span><span class="chip">workflow</span><span class="chip">pattern</span>
+          <span class="chip">memory</span><span class="chip">remember</span><span class="chip">project</span>
+        </div>
+        <div class="callout info">
+          <strong>为什么用词库：</strong>简单、稳定、可解释。相比复杂分类器，它更适合先做“粗筛”。
+        </div>
+      </section>
+
+      <section id="insight">
+        <h2>洞察提取：extractInsights()</h2>
+        <div class="code-block">
+          <div class="code-label">方法结构</div>
+          <pre><span class="k">private</span> <span class="t">List</span>&lt;<span class="t">String</span>&gt; <span class="f">extractInsights</span>(<span class="t">List</span>&lt;<span class="t">ModelMessage</span>&gt; messages) {
+    <span class="t">String</span> conversation = <span class="f">formatConversation</span>(messages);
+    <span class="t">String</span> prompt = <span class="f">buildInsightExtractionPrompt</span>(conversation);
+
+    <span class="k">try</span> {
+        <span class="t">String</span> response = <span class="f">callExtractionModel</span>(prompt);
+        <span class="k">return</span> <span class="f">parseInsights</span>(response);
+    } <span class="k">catch</span> (<span class="t">Exception</span> e) {
+        logger.<span class="f">error</span>(<span class="s">"Error occurred while extracting insights"</span>, e);
+        <span class="k">return</span> <span class="k">new</span> <span class="t">ArrayList</span>&lt;&gt;();
+    }
+}</pre>
+        </div>
+        <p class="muted">先格式化，再组 prompt，再调用模型，最后解析结果。这个顺序很适合让逻辑保持清晰。</p>
+      </section>
+
+      <section id="skill">
+        <h2>技能提取：extractSkillPattern()</h2>
+        <p>技能提取的目标不是记录事实，而是识别“可复用流程”。</p>
+        <div class="callout success">
+          <strong>判断标准：</strong>如果对话里体现出稳定步骤、固定产出和可重复执行的工作方式，就值得抽成技能。
+        </div>
+        <div class="code-block">
+          <div class="code-label">技能提取提示词</div>
+          <pre><span class="k">private</span> <span class="t">String</span> <span class="f">buildSkillExtractionPrompt</span>(<span class="t">String</span> conversation) {
+    <span class="k">return</span> <span class="s">"""
+        This conversation demonstrates a successful workflow.
+        Create a skill documentation that captures this pattern.
+
+        Include:
+        - When to use this approach
+        - Step-by-step instructions
+        - Common pitfalls or variations
+        - Example usage
+        """</span>.<span class="f">formatted</span>(conversation);
+}</pre>
+        </div>
+      </section>
+
+      <section id="integration">
+        <h2>与其他模块协作</h2>
+        <div class="table-wrap">
+          <table>
+            <tr><th>模块</th><th>关系</th><th>作用</th></tr>
+            <tr><td>ModelClient</td><td>调用者</td><td>负责发送 prompt 并拿回模型响应。</td></tr>
+            <tr><td>MemoryManager</td><td>写入者</td><td>负责把命中的洞察存入长期记忆。</td></tr>
+            <tr><td>ExtractionResult</td><td>输出容器</td><td>保存洞察、记忆保存记录和技能候选。</td></tr>
+            <tr><td>ModelMessage</td><td>输入载体</td><td>承载对话消息，供格式化和提取使用。</td></tr>
+          </table>
+        </div>
+      </section>
+
+      <section id="code">
+        <h2>代码阅读顺序</h2>
+        <div class="mini-card">
+          <h4>建议先看这 4 个点</h4>
+          <p>1. <code>onSessionEnd()</code>：看完整入口。</p>
+          <p>2. <code>extractInsights()</code>：看如何提取洞察。</p>
+          <p>3. <code>shouldSaveToMemory()</code>：看词库过滤逻辑。</p>
+          <p>4. <code>extractSkillPattern()</code>：看如何抽象技能。</p>
+        </div>
+        <div class="callout info">
+          <strong>学习建议：</strong>把这份文档和 <code>MemoryManager</code> 一起看，最容易理解“提取 → 筛选 → 存储”的整条链路。
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const sidebar = document.getElementById('sidebar');
+    const burger = document.getElementById('burger');
+    const links = [...document.querySelectorAll('.sidebar a')];
+    const sections = links.map(a => document.querySelector(a.getAttribute('href'))).filter(Boolean);
+
+    burger.addEventListener('click', () => sidebar.classList.toggle('open'));
+
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          links.forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + entry.target.id));
+        }
+      });
+    }, { rootMargin: '-20% 0px -70% 0px', threshold: 0.1 });
+
+    sections.forEach(section => observer.observe(section));
+  </script>
+</body>
+</html>

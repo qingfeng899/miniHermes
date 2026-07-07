@@ -611,6 +611,57 @@ li strong { color: var(--text-primary); }
 项目构建工具为 Maven 3.6+
 §</code></pre>
   <p>每条记忆用 <code>\n§\n</code> 分隔，末尾也有分隔符。读取时按分隔符切分，自动去重。</p>
+
+  <div class="callout callout--warn">
+    <div class="callout__title">⚠ 文件名是 .md，但内容不是 Markdown</div>
+    <p>虽然文件叫 <code>MEMORY.md</code>，但存储格式是<strong>纯文本 + § 分隔符</strong>，并非真正的 Markdown。没有 <code>##</code> 标题，没有 <code>- </code> 列表标记。</p>
+  </div>
+
+  <h3>为什么存储格式不是 Markdown？</h3>
+  <p>这是一个刻意的<strong>存储与展示分离</strong>设计。对比两种方案：</p>
+
+  <table>
+    <thead><tr><th>方案</th><th>存储格式</th><th>增删改查</th><th>LLM 可读性</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><strong>方案 A：直接存 Markdown</strong></td>
+        <td>
+<pre style="margin:0;border:none;padding:8px;font-size:11px;"><code>## Memory
+
+- 用户偏好暗色主题
+- 主要使用 Java 21</code></pre>
+        </td>
+        <td>❌ 删除某条需要解析 Markdown 语法<br>❌ 多行条目处理复杂<br>❌ 替换操作容易破坏格式</td>
+        <td>✅ 直接注入系统提示词</td>
+      </tr>
+      <tr>
+        <td><strong>方案 B：存纯文本，按需渲染（当前方案）</strong></td>
+        <td>
+<pre style="margin:0;border:none;padding:8px;font-size:11px;"><code>用户偏好暗色主题
+§
+主要使用 Java 21</code></pre>
+        </td>
+        <td>✅ 按 <code>§</code> 切分即可获取单条<br>✅ 增删改查简单直接<br>✅ 不担心格式破坏</td>
+        <td>✅ <code>renderBlock()</code> 渲染后注入</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>数据流：从磁盘到 LLM</h3>
+  <div class="flow">
+    <span class="flow__step flow__step--action">磁盘<br><small>entry1§entry2</small></span>
+    <span class="flow__arrow">→</span>
+    <span class="flow__step flow__step--action">readFile()<br><small>List["e1","e2"]</small></span>
+    <span class="flow__arrow">→</span>
+    <span class="flow__step flow__step--action">renderBlock()<br><small>## Memory\n- e1...</small></span>
+    <span class="flow__arrow">→</span>
+    <span class="flow__step flow__step--done">systemPrompt<br><small>注入 LLM</small></span>
+  </div>
+
+  <div class="callout callout--info">
+    <div class="callout__title">💡 关键设计</div>
+    <p><strong>渲染结果只存在内存中</strong>（<code>systemPromptSnapshot</code>），不会写回磁盘。这样既保持了存储格式的简单性，又能为 LLM 提供结构化的 Markdown 输入。</p>
+  </div>
 </section>
 
 <!-- ═══════════════════════════════════════════════
@@ -657,7 +708,29 @@ li strong { color: var(--text-primary); }
 <section id="mm-storage">
   <h2>存储模型</h2>
 
-  <h3>读取记忆</h3>
+  <h3>加载记忆（构造时）</h3>
+  <div class="code-block">
+    <div class="code-block__label">loadFromDisk() — 读取并生成快照</div>
+    <pre data-label="loadFromDisk()"><code><span class="k">private void</span> <span class="m">loadFromDisk</span><span class="o">()</span> <span class="o">{</span>
+    <span class="p">lock</span><span class="o">.</span><span class="m">readLock</span><span class="o">().</span><span class="m">lock</span><span class="o">();</span>
+    <span class="k">try</span> <span class="o">{</span>
+        <span class="c">// 1. 从磁盘读取记忆条目，自动去重</span>
+        <span class="p">memoryEntries</span> <span class="o">=</span> <span class="m">readFile</span><span class="o">(</span><span class="p">memoryFile</span><span class="o">);</span>
+        <span class="p">userEntries</span> <span class="o">=</span> <span class="m">readFile</span><span class="o">(</span><span class="p">userFile</span><span class="o">);</span>
+
+        <span class="c">// 2. 将记忆转成 Markdown 快照</span>
+        <span class="p">systemPromptSnapshot</span><span class="o">.</span><span class="m">put</span><span class="o">(</span><span class="s">"memory"</span><span class="o">,</span> <span class="m">renderBlock</span><span class="o">(</span><span class="s">"memory"</span><span class="o">,</span> <span class="p">memoryEntries</span><span class="o">));</span>
+        <span class="p">systemPromptSnapshot</span><span class="o">.</span><span class="m">put</span><span class="o">(</span><span class="s">"user"</span><span class="o">,</span>   <span class="m">renderBlock</span><span class="o">(</span><span class="s">"user"</span><span class="o">,</span>   <span class="p">userEntries</span><span class="o">));</span>
+    <span class="o">}</span> <span class="k">finally</span> <span class="o">{</span>
+        <span class="p">lock</span><span class="o">.</span><span class="m">readLock</span><span class="o">().</span><span class="m">unlock</span><span class="o">();</span>
+    <span class="o">}</span>
+<span class="o">}</span></code></pre>
+    <div class="code-block__note">
+      <strong>关键流程：</strong>构造时调用 <code>loadFromDisk()</code>，读取记忆后立即用 <code>renderBlock()</code> 生成 Markdown 快照，存入 <code>systemPromptSnapshot</code> 供后续注入系统提示词。
+    </div>
+  </div>
+
+  <h3>读取文件</h3>
   <div class="code-block">
     <div class="code-block__label">readFile() — 从磁盘读取并去重</div>
     <pre data-label="readFile()"><code><span class="k">private</span> <span class="t">List</span><span class="o">&lt;</span><span class="t">String</span><span class="o">&gt;</span> <span class="m">readFile</span><span class="o">(</span><span class="t">Path</span> <span class="p">filePath</span><span class="o">)</span> <span class="o">{</span>
@@ -679,7 +752,7 @@ li strong { color: var(--text-primary); }
     </div>
   </div>
 
-  <h3>写入记忆</h3>
+  <h3>写入文件</h3>
   <div class="code-block">
     <div class="code-block__label">writeFile() — 拼接并写入磁盘</div>
     <pre data-label="writeFile()"><code><span class="k">private void</span> <span class="m">writeFile</span><span class="o">(</span><span class="t">Path</span> <span class="p">file</span><span class="o">,</span> <span class="t">List</span><span class="o">&lt;</span><span class="t">String</span><span class="o">&gt;</span> <span class="p">prunedEntries</span><span class="o">)</span> <span class="o">{</span>
@@ -770,6 +843,12 @@ li strong { color: var(--text-primary); }
     <span class="flow__step flow__step--action">写入列表</span>
     <span class="flow__arrow">→</span>
     <span class="flow__step flow__step--done">同步磁盘</span>
+    <span class="flow__arrow">→</span>
+    <span class="flow__step flow__step--action">更新快照</span>
+  </div>
+  <div class="callout callout--info">
+    <div class="callout__title">💡 快照同步</div>
+    <p>每次增删改操作成功后，都会调用 <code>renderBlock()</code> 更新 <code>systemPromptSnapshot</code>，确保 LLM 下次对话时能读到最新记忆。</p>
   </div>
 
   <h3>删除记忆</h3>
@@ -785,6 +864,8 @@ li strong { color: var(--text-primary); }
         <span class="t">boolean</span> <span class="p">b</span> <span class="o">=</span> <span class="p">entries</span><span class="o">.</span><span class="m">removeIf</span><span class="o">(</span><span class="p">entry</span> <span class="o">-&gt;</span> <span class="p">entry</span><span class="o">.</span><span class="m">contains</span><span class="o">(</span><span class="p">content</span><span class="o">));</span>
         <span class="k">if</span> <span class="o">(</span><span class="p">b</span><span class="o">)</span> <span class="o">{</span>
             <span class="m">writeFile</span><span class="o">(</span><span class="p">filePath</span><span class="o">,</span> <span class="p">entries</span><span class="o">);</span>
+            <span class="c">// 更新 Markdown 快照</span>
+            <span class="p">systemPromptSnapshot</span><span class="o">.</span><span class="m">put</span><span class="o">(</span><span class="p">category</span><span class="o">,</span> <span class="m">renderBlock</span><span class="o">(</span><span class="p">category</span><span class="o">,</span> <span class="p">entries</span><span class="o">));</span>
         <span class="o">}</span>
         <span class="k">return</span> <span class="p">b</span><span class="o">;</span>
     <span class="o">}</span> <span class="k">finally</span> <span class="o">{</span>
@@ -807,6 +888,8 @@ li strong { color: var(--text-primary); }
             <span class="k">if</span> <span class="o">(</span><span class="p">entries</span><span class="o">.</span><span class="m">get</span><span class="o">(</span><span class="p">i</span><span class="o">).</span><span class="m">contains</span><span class="o">(</span><span class="p">oldContent</span><span class="o">))</span> <span class="o">{</span>
                 <span class="p">entries</span><span class="o">.</span><span class="m">set</span><span class="o">(</span><span class="p">i</span><span class="o">,</span> <span class="p">newContent</span><span class="o">);</span>
                 <span class="m">writeFile</span><span class="o">(</span><span class="p">filePath</span><span class="o">,</span> <span class="p">entries</span><span class="o">);</span>
+                <span class="c">// 更新 Markdown 快照</span>
+                <span class="p">systemPromptSnapshot</span><span class="o">.</span><span class="m">put</span><span class="o">(</span><span class="p">category</span><span class="o">,</span> <span class="m">renderBlock</span><span class="o">(</span><span class="p">category</span><span class="o">,</span> <span class="p">entries</span><span class="o">));</span>
                 <span class="k">return true</span><span class="o">;</span>
             <span class="o">}</span>
         <span class="o">}</span>

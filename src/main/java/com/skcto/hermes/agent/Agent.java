@@ -1,19 +1,21 @@
 package com.skcto.hermes.agent;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.TreeNode;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.skcto.hermes.bean.*;
+import com.skcto.hermes.collector.TrajectoryCollector;
 import com.skcto.hermes.config.HermesConfig;
+import com.skcto.hermes.constant.Constants;
+import com.skcto.hermes.extract.KnowledgeExtractor;
 import com.skcto.hermes.http.ModelClient;
+import com.skcto.hermes.manager.MemoryManager;
+import com.skcto.hermes.manager.SessionManager;
 import com.skcto.hermes.tool.ToolRegistry;
 import org.slf4j.Logger;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.nio.file.Files;
 import java.util.*;
 
 import static org.slf4j.LoggerFactory.getLogger;
@@ -21,21 +23,28 @@ import static org.slf4j.LoggerFactory.getLogger;
 /**
  * <h3>对话执行引擎（Agent）</h3>
  *
- * <p>该类负责把一条用户输入扩展为完整的多轮执行闭环：
- * user 消息入历史 -> 请求模型 -> 执行工具调用 -> 回填 tool 结果 -> 再次请求模型，
- * 直到得到最终可展示的 assistant 文本。</p>
+ * <p>把一条用户输入扩展为完整的多轮执行闭环：
+ * user 消息入历史 → 请求模型 → 执行工具调用 → 回填 tool 结果 → 再次请求模型，
+ * 直到得到最终 assistant 文本。</p>
  *
  * <h3>核心职责</h3>
  * <ul>
- *   <li>维护 {@code conversationHistory}，保证上下文连续性。</li>
- *   <li>组织模型调用与工具分发，驱动“模型-工具-模型”循环。</li>
- *   <li>将已注册工具转换为 LLM 可识别的函数定义列表。</li>
+ *   <li>维护 {@code conversationHistory}，保证上下文连续性</li>
+ *   <li>组织模型调用与工具分发，驱动”模型-工具-模型”循环</li>
+ *   <li>将已注册工具转换为 LLM 可识别的函数定义列表</li>
+ *   <li>会话结束时触发轨迹收集与知识提取（自进化）</li>
  * </ul>
  *
- * <h3>协议约束（重要）</h3>
+ * <h3>初始化流程</h3>
+ * <p>{@link ToolRegistry} 是饿汉式单例，类加载时私有构造器自动完成
+ * {@code FileTool} 和 {@code MemoryTool} 的注册。Agent 构造时只需
+ * {@code getInstance()} 获取已初始化的注册表，直接构建 {@code toolsDefinition} 即可，
+ * 无需手动调用任何初始化方法。</p>
+ *
+ * <h3>协议约束</h3>
  * <p>当模型返回 {@code tool_calls} 时，必须先将 assistant 消息写入历史，
- * 再追加 {@code role=tool} 的结果消息。若顺序错误，上游 Chat Completions
- * API 会返回 “Messages with role 'tool' must be a response ...” 之类的 400 错误。</p>
+ * 再追加 {@code role=tool} 的结果消息。顺序错误会导致 400 错误：
+ * “Messages with role 'tool' must be a response ...”</p>
  *
  * @see ModelClient
  * @see ToolRegistry
@@ -43,37 +52,60 @@ import static org.slf4j.LoggerFactory.getLogger;
  */
 public class Agent {
     private static final Logger logger = getLogger(Agent.class);
+    private static final ObjectMapper mapper = new ObjectMapper();
     private final HermesConfig config;
     private final ModelClient  modelClient;
 
+    /** 工具注册表（饿汉式单例，类加载时已自动注册 FileTool + MemoryTool） */
     private final ToolRegistry toolRegistry= ToolRegistry.getInstance();
+    /** 缓存的工具定义列表，构造时构建一次，后续请求复用 */
+    private final List<Map<String, Object>> toolDefinitions;
 
-    private final List<Map<String, Object>> toolsDefinition ;
-
+    private final String sessionId = "cli" + UUID.randomUUID().toString().substring(0,8);
+    /** 对话历史，模型协议层的消息序列 */
+    private static final int MAX_TOOL_ROUNDS = 10;
     private final List<ModelMessage> conversationHistory = new ArrayList<>();
 
+    private final MemoryManager memoryManager = new MemoryManager();
+
+    private TrajectoryCollector trajectoryCollector;
+    private KnowledgeExtractor knowledgeExtractor;
+    private final SessionManager sessionManager = new SessionManager(Constants.getHermesHome().resolve("memory"));
+
+    /**
+     * 构造 Agent 实例。
+     *
+     * <p>{@link ToolRegistry} 在类加载时已完成工具注册，此处直接构建工具定义，
+     * 再初始化学习组件（轨迹收集、知识提取）。</p>
+     */
     public Agent(HermesConfig config) {
         this.config = config;
         this.modelClient = new ModelClient(config);
+        this.toolDefinitions = buildToolsDefinition();
 
-        //初始化工具注册表
-        ToolRegistry.initialize();
-        //构建晚于工具注册表
-        this.toolsDefinition = buildToolsDefinition();
+        initializeLearningComponent();
     }
 
-//    //初始化tool
-//    private void initializeTools() {
-//        // 这里可以注册一些默认工具
-//        ToolRegistry.initialize();
-//    }
+
 
     /**
-     * 拿到 注册的工具的LLM可识别的函数调用格式
-     * @return List.of(toolDefinition)
+     * 将已注册工具转为 OpenAI function calling 格式的工具定义列表。
+     *
+     * <p>在 Agent 构造时调用一次，结果缓存到 {@link #toolDefinitions}。
+     * <pre>{@code
+     * [
+     *   {
+     *     "type": "function",
+     *     "function": {
+     *       "name": "工具名",
+     *       "description": "工具用途说明",
+     *       "parameters": { JSON Schema 参数定义 }
+     *     }
+     *   }
+     * ]
+     * }</pre>
      */
     private List<Map<String, Object>> buildToolsDefinition() {
-        assert toolRegistry != null;
         Set<String> allToolNames = new HashSet<>(toolRegistry.getAllToolNames());
         return toolRegistry.getDefinitions(allToolNames);
     }
@@ -81,7 +113,8 @@ public class Agent {
     public void run() {
         //字符流 读取输入
         BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
-
+        //注入系统提示词
+        conversationHistory.add(ModelMessage.system(buildSystemPrompt()));
         //循环
         while (true) {
             try {
@@ -95,6 +128,7 @@ public class Agent {
 
                 if (input.equalsIgnoreCase("exit")) {
                     System.out.println("正在退出");
+                    endSession(true);
                     break;
                 }
 
@@ -110,15 +144,19 @@ public class Agent {
     }
 
     /**
-     * 将用户提示词发送给模型调用
-     * @param input
+     * 处理单条用户输入，驱动"模型-工具-模型"闭环直到获得最终回复。
+     *
+     * <p>流程：用户消息入历史 → 请求模型 → 若返回 tool_calls 则执行工具并回填结果
+     * → 再次请求 → 重复直到模型返回纯文本回复。</p>
      */
     private void processUserMessage(String input) {
         conversationHistory.add(ModelMessage.user(input));
 
-        while (true) {
+        int round = 0;
+        while (round < MAX_TOOL_ROUNDS) {
+            round++;
             try {
-                ChatCompletionResponse response = modelClient.chatCompletion(conversationHistory, toolsDefinition, false);
+                ChatCompletionResponse response = modelClient.chatCompletion(conversationHistory, toolDefinitions, false);
 
                 ModelMessage assistentMessage = response.getMessage();
                 if(assistentMessage == null){
@@ -141,7 +179,7 @@ public class Agent {
                 }else {
                     //没有工具调用
                     String content = assistentMessage.getContent();
-                    System.out.println("\nAI:"+content);
+                    System.out.println("\nAI:" + content);
                     break;
                 }
 
@@ -150,23 +188,152 @@ public class Agent {
             }
         }
 
+        if (round >= MAX_TOOL_ROUNDS) {
+            logger.warn("工具调用已达最大轮次 {}，强制终止当前对话", MAX_TOOL_ROUNDS);
+        }
+
+        persistSession();
+
     }
 
     /**
-     * 执行工具的方法
-     * @param toolCall
-     * @return 工具执行结果的 JSON 字符串
+     * 解析工具调用参数并分发到 {@link ToolRegistry#dispatch} 执行。
+     *
+     * @param toolCall LLM 返回的工具调用（含 function.name + arguments JSON）
+     * @return 工具执行结果 JSON 字符串
      */
     private String executeToolCall(ToolCall toolCall) throws JsonProcessingException {
         Function function = toolCall.getFunction();
         String arguments = function.getArguments();
 
-        //解析一下字符串参数
-        ObjectMapper mapper = new ObjectMapper();
-
-        Map<String,Object> args = mapper.readValue(arguments, Map.class);
+        Map<String, Object> args = mapper.readValue(arguments, Map.class);
         return toolRegistry.dispatch(function.getName(), args);
     }
 
+    /**
+     * 初始化自进化组件：轨迹收集器和知识提取器。
+     *
+     * <p>在构造器末尾调用，若初始化失败不影响对话功能。</p>
+     */
+    private void initializeLearningComponent() {
+        this.trajectoryCollector = new TrajectoryCollector();
+        this.knowledgeExtractor = new KnowledgeExtractor(memoryManager,config);
 
+        trajectoryCollector.startSession(sessionId,config.getCurrentModel());
+    }
+
+    /**
+     * 将当前对话历史写入磁盘，防止数据丢失。
+     *
+     * <p>每轮对话结束后调用，从 {@link #conversationHistory} 提取消息
+     * 写入 {@link Session}，通过 {@link SessionManager} 持久化。</p>
+     */
+    private void persistSession(){
+        //取出
+        Session session = sessionManager.getSession(sessionId);
+
+        //封装session
+        for (ModelMessage modelMessage : conversationHistory) {
+            if (modelMessage.getRole()!=null && modelMessage.getContent()!=null) {
+                session.addMessage(modelMessage.getRole(),modelMessage.getContent());
+            }
+        }
+        //保存
+        sessionManager.saveSession(session);
+
+    }
+
+    /**
+     * 结束当前会话，触发轨迹收集与知识提取。
+     *
+     * <p>将对话历史写入 {@link TrajectoryCollector}，若正常结束（非异常退出）
+     * 则调用 {@link KnowledgeExtractor#onSessionEnd} 提取洞察和记忆。</p>
+     *
+     * @param completed true 表示正常结束，触发知识提取；false 表示异常退出
+     */
+    private void endSession(boolean completed){
+        //数据收集
+        for (ModelMessage modelMessage : conversationHistory) {
+            trajectoryCollector.addMessage(sessionId,modelMessage);
+        }
+        trajectoryCollector.endSession(sessionId,completed);
+
+        if (completed){
+            ExtractionResult extractionResult = knowledgeExtractor.onSessionEnd(sessionId, conversationHistory);
+            if (!extractionResult.getInsights().isEmpty()){
+                logger.info("知识提取（洞察的内容）: {}", extractionResult.getInsights());
+            }
+            if (!extractionResult.getMemoriesSaved().isEmpty()){
+                logger.info("保存的记忆: {}", extractionResult.getMemoriesSaved());
+            }
+            if(extractionResult.hasSkillCandidate()){
+                logger.info("技能候选: {}", extractionResult.getSkillCandidate());
+            }
+
+        }
+
+        persistSession();
+        trajectoryCollector.shutdown();
+    }
+
+
+    /**
+     * 构建系统提示词
+     */
+    private String buildSystemPrompt() {
+        StringBuilder prompt = new StringBuilder();
+
+        // 智能体提示词
+        prompt.append(Constants.DEFAULT_AGENT_IDENTITY).append("\n\n");
+
+        // 记忆提示词
+        prompt.append(Constants.MEMORY_GUIDANCE).append("\n\n");
+
+        // 工具强制使用提示词
+        prompt.append(Constants.TOOL_USE_ENFORCEMENT_GUIDANCE).append("\n\n");
+
+        // 执行规范
+        prompt.append(Constants.EXECUTION_DISCIPLINE_GUIDANCE).append("\n\n");
+
+        // 会话回忆
+        prompt.append(Constants.SESSION_SEARCH_GUIDANCE).append("\n\n");
+
+        // Skills
+//        prompt.append(Constants.SKILLS_GUIDANCE).append("\n\n");
+
+        // 平台提示（命令行模式）
+        String platformHint = Constants.PLATFORM_HINTS.get("cli");
+        if (platformHint != null) {
+            prompt.append(platformHint).append("\n\n");
+        }
+
+        // 记忆上下文
+        String memoryContext = memoryManager.getSystemPromptSnapshot();
+        if (!memoryContext.isEmpty()) {
+            prompt.append(memoryContext).append("\n\n");
+        }
+
+//        // 可用工具列表
+//        prompt.append("## Available Tools\n\n");
+//        for (Map<String, Object> tool : toolDefinitions) {
+//            Map<String, Object> function = (Map<String, Object>) tool.get("function");
+//            if (function != null) {
+//                prompt.append("- ").append(function.get("name"));
+//                if (function.containsKey("description")) {
+//                    String desc = (String) function.get("description");
+//                    // 修剪长描述
+//                    if (desc.length() > 200) {
+//                        desc = desc.substring(0, 200) + "...";
+//                    }
+//                    prompt.append(": ").append(desc);
+//                }
+//                prompt.append("\n");
+//            }
+//        }
+
+        // 添加可用技能
+        //prompt.append("\n").append(buildSkillsPrompt());
+
+        return prompt.toString();
+    }
 }
