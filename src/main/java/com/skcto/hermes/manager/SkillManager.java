@@ -11,6 +11,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * 技能管理器。
@@ -113,4 +117,226 @@ public class SkillManager {
 
         Files.writeString(path, sb.toString(), StandardCharsets.UTF_8);
     }
+
+    /**
+     * 展示所有技能
+     */
+    public List<Skill> listSkills() {
+        List<Skill> skills = new ArrayList<>();
+        Set<String> seenNames = new HashSet<>();
+
+        // 加载用户技能
+        if (Files.exists(skillsDir)) {
+            try (Stream<Path> paths = Files.list(skillsDir)) {
+                paths.filter(p -> Files.isDirectory(p))
+                        .filter(p -> !EXCLUDED_DIRS.contains(p.getFileName().toString()))
+                        .forEach(p -> {
+                            Path skillFile = p.resolve("SKILL.md");
+                            if (Files.exists(skillFile)) {
+                                Skill skill = loadSkillFromFile(skillFile);
+                                if (skill != null) {
+                                    skills.add(skill);
+                                    seenNames.add(skill.getName());
+                                }
+                            }
+                        });
+            } catch (Exception e) {
+                logger.debug("Failed to list user skills: {}", e.getMessage());
+            }
+        }
+
+        // 加载内置技能
+        if (Files.exists(builtinSkillsDir)) {
+            try (Stream<Path> paths = Files.list(builtinSkillsDir)) {
+                paths.filter(p -> Files.isDirectory(p))
+                        .filter(p -> !EXCLUDED_DIRS.contains(p.getFileName().toString()))
+                        .forEach(p -> {
+                            Path skillFile = p.resolve("SKILL.md");
+                            if (Files.exists(skillFile)) {
+                                Skill skill = loadSkillFromFile(skillFile);
+                                if (skill != null && !seenNames.contains(skill.getName())) {
+                                    skills.add(skill);
+                                }
+                            }
+                        });
+            } catch (Exception e) {
+                logger.debug("Failed to list builtin skills: {}", e.getMessage());
+            }
+        }
+
+        return skills.stream()
+                .sorted((a, b) -> b.getUpdatedAt().compareTo(a.getUpdatedAt()))
+                .collect(Collectors.toList());
+    }
+
+
+    /**
+     * 从硬盘加载技能
+     */
+    private Skill loadSkillFromFile(Path file) {
+        try {
+            String content = Files.readString(file, StandardCharsets.UTF_8);
+
+            // 解析md元数据
+            Pattern pattern = Pattern.compile("^---\\n(.*?)\\n---\\n\\n(.*)$", Pattern.DOTALL);
+            Matcher matcher = pattern.matcher(content);
+
+            String frontmatter = matcher.group(1);
+            String skillContent = matcher.group(2);
+
+            Skill skill = new Skill();
+            skill.setContent(skillContent);
+
+            // 解析数据
+            for (String line : frontmatter.split("\\n")) {
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    String key = line.substring(0, colon).trim();
+                    String value = line.substring(colon + 1).trim();
+
+                    switch (key) {
+                        case "name": skill.setName(value); break;
+                        case "description": skill.setDescription(value); break;
+                        case "version": skill.setVersion(Integer.parseInt(value)); break;
+                        case "created_at": skill.setCreatedAt(Instant.parse(value)); break;
+                        case "updated_at": skill.setUpdatedAt(Instant.parse(value)); break;
+                        case "tags":
+                            skill.setTags(Arrays.asList(value.replace("[", "").replace("]", "").split(",\\s*")));
+                            break;
+                        case "usage_count": skill.setUsageCount(Integer.parseInt(value)); break;
+                    }
+                }
+            }
+
+            return skill;
+
+        } catch (Exception e) {
+            logger.error("Failed to load skill from {}: {}", file, e.getMessage());
+            return null;
+        }
+    }
+    /**
+     * 根据名称查找Skill.
+     * Searches ~/.hermes/skills/{name}/SKILL.md
+     */
+    public Skill loadSkill(String name) {
+        String safeName = name.toLowerCase().replaceAll("[^a-z0-9_-]", "_");
+
+        // Check user skills first
+        Path userSkillDir = skillsDir.resolve(safeName);
+        Path userSkillFile = userSkillDir.resolve("SKILL.md");
+        if (Files.exists(userSkillFile)) {
+            return loadSkillFromFile(userSkillFile);
+        }
+
+        // Check builtin skills
+        Path builtinSkillDir = builtinSkillsDir.resolve(safeName);
+        Path builtinSkillFile = builtinSkillDir.resolve("SKILL.md");
+        if (Files.exists(builtinSkillFile)) {
+            return loadSkillFromFile(builtinSkillFile);
+        }
+
+        return null;
+    }
+    /**
+     * 根据标签或名字搜索技能
+     */
+    public List<Skill> searchSkills(String query) {
+        String lowerQuery = query.toLowerCase();
+
+        return listSkills().stream()
+                .filter(s ->
+                        s.getName().toLowerCase().contains(lowerQuery) ||
+                                (s.getDescription() != null && s.getDescription().toLowerCase().contains(lowerQuery)) ||
+                                s.getTags().stream().anyMatch(t -> t.toLowerCase().contains(lowerQuery)) ||
+                                s.getContent().toLowerCase().contains(lowerQuery)
+                )
+                .collect(Collectors.toList());
+    }
+    /**
+     * Update an existing skill.
+     */
+    public boolean updateSkill(String name, String content, String reason) {
+        Skill skill = loadSkill(name);
+        if (skill == null) {
+            return false;
+        }
+
+        try {
+            skill.setContent(content);
+            skill.setUpdatedAt(Instant.now());
+            skill.setVersion(skill.getVersion() + 1);
+
+            if (skill.getMetadata() == null) {
+                skill.setMetadata(new HashMap<>());
+            }
+            skill.getMetadata().put("last_patch_reason", reason);
+            skill.getMetadata().put("last_patch_time", Instant.now().toString());
+
+            Path skillDir = skillsDir.resolve(skill.getName());
+            Path skillFile = skillDir.resolve("SKILL.md");
+            saveSkillToFile(skill, skillFile);
+
+            logger.info("Updated skill: {} (v{})", skill.getName(), skill.getVersion());
+            return true;
+
+        } catch (Exception e) {
+            logger.error("Failed to update skill: {}", e.getMessage(), e);
+            return false;
+        }
+    }
+    /**
+     * Delete a skill.
+     */
+    public boolean deleteSkill(String name) {
+        try {
+            String safeName = name.toLowerCase().replaceAll("[^a-z0-9_-]", "_");
+            Path skillDir = skillsDir.resolve(safeName);
+            if (Files.exists(skillDir)) {
+                deleteDirectory(skillDir);
+                logger.info("Deleted skill: {}", safeName);
+                return true;
+            }
+            return false;
+        } catch (Exception e) {
+            logger.error("Failed to delete skill: {}", e.getMessage(), e);
+            return false;
+        }
+    }
+
+
+
+    private void deleteDirectory(Path dir) throws IOException {
+        try (Stream<Path> paths = Files.walk(dir)) {
+            paths.sorted(Comparator.reverseOrder())
+                    .forEach(p -> {
+                        try {
+                            Files.delete(p);
+                        } catch (IOException e) {
+                            logger.warn("Failed to delete: {}", p);
+                        }
+                    });
+        }
+    }
+
+    /**
+     * Increment usage count for a skill.
+     */
+    public void recordUsage(String name) {
+        Skill skill = loadSkill(name);
+        if (skill != null) {
+            skill.setUsageCount(skill.getUsageCount() + 1);
+            skill.getMetadata().put("last_used", Instant.now().toString());
+
+            try {
+                Path skillDir = skillsDir.resolve(skill.getName());
+                Path skillFile = skillDir.resolve("SKILL.md");
+                saveSkillToFile(skill, skillFile);
+            } catch (Exception e) {
+                logger.debug("Failed to update usage count: {}", e.getMessage());
+            }
+        }
+    }
+
+
 }

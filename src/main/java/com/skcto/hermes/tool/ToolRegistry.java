@@ -50,6 +50,7 @@ public class ToolRegistry {
         //构造时注册工具
         FileTool.registerTo(this);
         MemoryTool.registerTo(this);
+        SkillTool.registerTo(this);
     }
 
     /**
