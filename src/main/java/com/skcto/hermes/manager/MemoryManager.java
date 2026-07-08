@@ -12,6 +12,7 @@ import java.util.*;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * <h3>记忆管理类</h3>
@@ -136,7 +137,7 @@ public class MemoryManager {
                     .map(String::trim)
                     .filter(s -> !s.isEmpty())
                     .distinct()
-                    .toList();
+                    .collect(Collectors.toList());
 
         } catch (IOException e) {
             throw new RuntimeException(e);

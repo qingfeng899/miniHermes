@@ -53,15 +53,27 @@ import static org.slf4j.LoggerFactory.getLogger;
 public class Agent {
     private static final Logger logger = getLogger(Agent.class);
     private static final ObjectMapper mapper = new ObjectMapper();
+
+    // ╔══════════════════════════════════════════════════╗
+    // ║  UI 样式层 — 终端 ANSI 颜色常量                ║
+    // ╚══════════════════════════════════════════════════╝
+    private static final String R = "\033[0m";       // 重置所有样式
+    private static final String B = "\033[1m";        // 粗体
+    private static final String CYAN = "\033[36m";    // 青色（AI 名称）
+    private static final String YELLOW = "\033[33m";  // 黄色（提示关键词）
+    private static final String GRAY = "\033[90m";    // 灰色（辅助信息）
+    // ═══════════════════ UI 样式层结束 ═══════════════════
+
+    // ═══════════════════ 业务字段 ═══════════════════
     private final HermesConfig config;
-    private final ModelClient  modelClient;
+    private final ModelClient modelClient;
 
     /** 工具注册表（饿汉式单例，类加载时已自动注册 FileTool + MemoryTool） */
-    private final ToolRegistry toolRegistry= ToolRegistry.getInstance();
+    private final ToolRegistry toolRegistry = ToolRegistry.getInstance();
     /** 缓存的工具定义列表，构造时构建一次，后续请求复用 */
     private final List<Map<String, Object>> toolDefinitions;
 
-    private final String sessionId = "cli" + UUID.randomUUID().toString().substring(0,8);
+    private final String sessionId = "cli" + UUID.randomUUID().toString().substring(0, 8);
     /** 对话历史，模型协议层的消息序列 */
     private static final int MAX_TOOL_ROUNDS = 10;
     private final List<ModelMessage> conversationHistory = new ArrayList<>();
@@ -88,6 +100,23 @@ public class Agent {
 
 
 
+    // ╔══════════════════════════════════════════════════╗
+    // ║  UI 样式层 — 终端输出格式方法                         ║
+    // ╚══════════════════════════════════════════════════╝
+
+    /** 启动时的欢迎横幅 */
+    private void printBanner() {
+        String line = GRAY + "  " + "─".repeat(44) + R;
+        System.out.println();
+        System.out.println(line);
+        System.out.println("  " + B + CYAN + "Hermes" + R + GRAY + " · AI 对话引擎" + R);
+        System.out.println(GRAY + "  模型: " + config.getCurrentModel()
+                + "  |  输入 " + YELLOW + "exit" + GRAY + " 退出" + R);
+        System.out.println(line);
+    }
+
+    // ═══════════════════ 业务逻辑层 ═══════════════════
+
     /**
      * 将已注册工具转为 OpenAI function calling 格式的工具定义列表。
      *
@@ -111,29 +140,26 @@ public class Agent {
     }
 
     public void run() {
-        //字符流 读取输入
+        printBanner();
+
         BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
-        //注入系统提示词
         conversationHistory.add(ModelMessage.system(buildSystemPrompt()));
 
         boolean completed = true;
-        //循环
         while (true) {
             try {
-                System.out.println("你：");
+                System.out.print("\n" + GRAY + "▸ " + R);        // UI: 灰色提示符
                 String input = reader.readLine();
 
-                //防止空指针
                 if (input == null) {
                     continue;
                 }
 
                 if (input.equalsIgnoreCase("exit")) {
-                    System.out.println("正在退出");
+                    System.out.println(GRAY + "  会话结束，正在保存..." + R);  // UI
                     break;
                 }
 
-                //处理用户问题
                 if (!processUserMessage(input)) {
                     completed = false;
                     break;
@@ -147,13 +173,13 @@ public class Agent {
         }
 
         endSession(completed);
-        System.out.println("Bye~");
+        System.out.println(GRAY + "\n  再见~" + R);  // UI
 
     }
 
     /**
      * 处理单条用户输入，驱动"模型-工具-模型"闭环直到获得最终回复。
-     *
+     *<p>每一轮对话结束都保存一次session</p>
      * <p>流程：用户消息入历史 → 请求模型 → 若返回 tool_calls 则执行工具并回填结果
      * → 再次请求 → 重复直到模型返回纯文本回复。</p>
      *
@@ -174,22 +200,27 @@ public class Agent {
                 }
                 conversationHistory.add(assistentMessage);
                 if (response.hasToolCalls()){
-                    //有工具调用，打印模型回答
-                    if (assistentMessage.getContent()!=null) {
-                        System.out.println("\nAI:"+assistentMessage.getContent());
+                    if (assistentMessage.getContent() != null) {
+                        // UI: AI 回复头 + 内容
+                        System.out.println("\n" + B + CYAN + "  ◈ Hermes" + R + "\n" + GRAY + "  " + "-".repeat(40) + R);
+                        System.out.println("  " + assistentMessage.getContent().replace("\n", "\n  "));
                     }
                     //执行工具
                     List<ToolCall> toolCalls = assistentMessage.getToolCalls();
                     for (ToolCall toolCall : toolCalls) {
+                        System.out.println("  " + GRAY + "... " + toolCall.getFunction().getName() + R);  // UI: 工具名称
                         String result = executeToolCall(toolCall);
-                        //工具调用结果直接加到聊天历史中
-                        conversationHistory.add(ModelMessage.tool(result,toolCall.getId()));
+                        conversationHistory.add(ModelMessage.tool(result, toolCall.getId()));
                     }
 
                 }else {
                     //没有工具调用
                     String content = assistentMessage.getContent();
-                    System.out.println("\nAI:" + content);
+                    // UI: AI 回复头 + 内容
+                    System.out.println("\n" + B + CYAN + "  ◈ Hermes" + R + "\n" + GRAY + "  " + "-".repeat(40) + R);
+                    System.out.println("  " + content.replace("\n", "\n  "));
+
+                    //无工具调用，正常结束
                     persistSession();
                     return true;
                 }
@@ -200,7 +231,7 @@ public class Agent {
         }
 
         logger.warn("工具调用已达最大轮次 {}，强制终止当前对话", MAX_TOOL_ROUNDS);
-        //提前持久化
+        //异常结束，保存session
         persistSession();
         return false;
 
@@ -235,20 +266,19 @@ public class Agent {
     /**
      * 将当前对话历史写入磁盘，防止数据丢失。
      *
-     * <p>每轮对话结束后调用，从 {@link #conversationHistory} 提取消息
+     * <p>每轮对话结束后调用，遍历 {@link #conversationHistory} 提取消息
      * 写入 {@link Session}，通过 {@link SessionManager} 持久化。</p>
      */
     private void persistSession(){
-        //取出
         Session session = sessionManager.getSession(sessionId);
 
-        //封装session
+        //写入前先清空session，防止重复
+        session.messages.clear();
         for (ModelMessage modelMessage : conversationHistory) {
             if (modelMessage.getRole()!=null && modelMessage.getContent()!=null) {
                 session.addMessage(modelMessage.getRole(),modelMessage.getContent());
             }
         }
-        //保存
         sessionManager.saveSession(session);
 
     }

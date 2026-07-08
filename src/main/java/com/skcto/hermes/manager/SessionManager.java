@@ -33,6 +33,7 @@ public class SessionManager {
 
     /**
      * 获取或创建会话。
+     * <p>同时放入{@link #activeSessions}缓存中</p>
      *
      * <pre>
      * 请求会话 (getSession)
@@ -90,7 +91,7 @@ public class SessionManager {
 
     /**
      * 保存session到磁盘
-     * <p>以json格式写入</p>
+     * <p>以json格式<b>完全覆盖写入</b></p>
      * @param session
      */
     public void saveSession(Session session) {
