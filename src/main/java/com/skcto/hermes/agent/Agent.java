@@ -10,6 +10,7 @@ import com.skcto.hermes.extract.KnowledgeExtractor;
 import com.skcto.hermes.http.ModelClient;
 import com.skcto.hermes.manager.MemoryManager;
 import com.skcto.hermes.manager.SessionManager;
+import com.skcto.hermes.manager.SkillManager;
 import com.skcto.hermes.tool.ToolRegistry;
 import org.slf4j.Logger;
 
@@ -17,6 +18,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 
 import static org.slf4j.LoggerFactory.getLogger;
 
@@ -73,7 +75,12 @@ public class Agent {
     /** 缓存的工具定义列表，构造时构建一次，后续请求复用 */
     private final List<Map<String, Object>> toolDefinitions;
 
-    private final String sessionId = "cli" + UUID.randomUUID().toString().substring(0, 8);
+//    private final String sessionId = "cli" + UUID.randomUUID().toString().substring(0, 8);
+
+    private final String sessionId = "cli"
+            + Long.toString(System.currentTimeMillis(), 36)
+            + Long.toString(ThreadLocalRandom.current().nextLong(36 * 36), 36);
+
     /** 对话历史，模型协议层的消息序列 */
     private static final int MAX_TOOL_ROUNDS = 10;
     private final List<ModelMessage> conversationHistory = new ArrayList<>();
@@ -307,13 +314,47 @@ public class Agent {
                 logger.info("保存的记忆: {}", extractionResult.getMemoriesSaved());
             }
             if(extractionResult.hasSkillCandidate()){
-                logger.info("技能候选: {}", extractionResult.getSkillCandidate());
+                String skillCandidate = extractionResult.getSkillCandidate();
+                logger.info("技能候选: {}", skillCandidate);
+//                processUserMessage("利用tool帮我根据这个内容创建skill"+ skillCandidate);
+                skillPersisting(skillCandidate);
             }
 
         }
 
         persistSession();
         trajectoryCollector.shutdown();
+    }
+
+    /**
+     * 持久化技能
+     * <p>一次性驱动<b>"模型-工具-模型"</b></p>
+     * <p>如果直接使用{@link #processUserMessage(String)}处理，执行驱动"模型-工具-模型"，
+     * 模型会产生一些不必要的调用，如验证sill是否成功创建，浪费token
+     *
+     * </p>
+     * @param skillCandidate 技能候选
+     */
+    @Deprecated
+    private void skillPersisting(String skillCandidate) {
+        String skillPrompt = "利用tool帮我根据这个内容创建skill"+ skillCandidate;
+        ModelMessage modelMessage = new ModelMessage();
+        modelMessage.setContent(skillPrompt);
+        modelMessage.setRole("user");
+        List<ModelMessage> list = new ArrayList<>();
+        list.add(ModelMessage.system(buildSystemPrompt()));
+        list.add(modelMessage);
+        try {
+            ChatCompletionResponse response = modelClient.chatCompletion(list, this.toolDefinitions, false);
+            ModelMessage assistantMessage = response.getMessage();
+            // Execute tool calls
+            List<ToolCall> toolCalls = assistantMessage.getToolCalls();
+            for (ToolCall toolCall : toolCalls) {
+                executeToolCall(toolCall);
+            }
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
     }
 
 
@@ -339,7 +380,7 @@ public class Agent {
         prompt.append(Constants.SESSION_SEARCH_GUIDANCE).append("\n\n");
 
         // Skills
-//        prompt.append(Constants.SKILLS_GUIDANCE).append("\n\n");
+        prompt.append(Constants.SKILLS_GUIDANCE).append("\n\n");
 
         // 平台提示（命令行模式）
         String platformHint = Constants.PLATFORM_HINTS.get("cli");
@@ -372,8 +413,21 @@ public class Agent {
 //        }
 
         // 添加可用技能
-        //prompt.append("\n").append(buildSkillsPrompt());
+        prompt.append("\n").append(buildSkillsPrompt());
 
         return prompt.toString();
+    }
+
+    //未完成
+    private String buildSkillsPrompt() {
+//        ---
+//                name: skill-query-and-exit-handler
+//        description: 处理用户查询已安装技能列表和退出意图的工作流
+//                ---
+//                我像在项目启动时把skill的metadata读进去
+        SkillManager skillManager = new SkillManager();
+        skillManager.listSkills();
+
+        return "";
     }
 }

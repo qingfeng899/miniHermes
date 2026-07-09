@@ -51,6 +51,7 @@ public class ToolRegistry {
         FileTool.registerTo(this);
         MemoryTool.registerTo(this);
         SkillTool.registerTo(this);
+        RemoteSkillTool.registerTo(this);
     }
 
     /**
@@ -137,9 +138,14 @@ public class ToolRegistry {
     public String dispatch(String toolName, Map<String, Object> toolParams) {
         ToolEntry toolEntry = tools.get(toolName);
         if (toolEntry == null) {
-            return toolError("没找到 "+ toolName +"工具");
+            logger.warn("工具未注册: {}", toolName);
+            return toolError("没找到 " + toolName + " 工具");
         }
-        return toolEntry.getHandler().apply(toolParams);
+        logger.info("调用工具: {} ", toolName);
+        String result = toolEntry.getHandler().apply(toolParams);
+        logger.info("工具 {} 返回: {}", toolName,
+                result.length() > 100 ? result.substring(0, 100) + "..." : result);
+        return result;
     }
 
     /**

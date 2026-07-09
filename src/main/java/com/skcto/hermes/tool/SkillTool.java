@@ -12,14 +12,37 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * Skill 管理工具.
+ * <h3>Skill 管理工具</h3>
+ *
+ * <p>将 {@link SkillManager} 的 CRUD 操作封装为 LLM 可调用的 6 个工具函数，
+ * 使 Agent 能够在对话中自主管理技能库。</p>
+ *
+ * <h3>注册的工具</h3>
+ * <table>
+ *   <tr><th>工具名</th><th>对应方法</th><th>说明</th></tr>
+ *   <tr><td>{@code skill_create}</td><td>{@link #createSkill}</td><td>创建新技能</td></tr>
+ *   <tr><td>{@code skill_search}</td><td>{@link #searchSkills}</td><td>按关键词搜索技能</td></tr>
+ *   <tr><td>{@code skill_get}</td><td>{@link #getSkill}</td><td>按名称获取技能详情</td></tr>
+ *   <tr><td>{@code skill_update}</td><td>{@link #updateSkill}</td><td>更新技能内容</td></tr>
+ *   <tr><td>{@code skill_delete}</td><td>{@link #deleteSkill}</td><td>删除技能</td></tr>
+ *   <tr><td>{@code skill_list}</td><td>{@link #listSkills}</td><td>列出所有可用技能</td></tr>
+ * </table>
+ *
+ * @see SkillManager
+ * @see com.skcto.hermes.bean.Skill
  */
 public class SkillTool {
     private static final Logger logger = LoggerFactory.getLogger(SkillTool.class);
+    /** 底层技能管理器，处理文件 I/O 和业务逻辑 */
     private static final SkillManager skillManager = new SkillManager();
 
     /**
-     * 注册tools
+     * 向工具注册表注册全部 6 个 Skill 工具。
+     *
+     * <p>每个工具都定义了 JSON Schema 参数规格，用于 LLM 的 function calling。
+     * 工具分组为 {@code toolset="skills"}，emoji 用于 CLI 终端显示。</p>
+     *
+     * @param registry 工具注册表单例
      */
     public static void registerTo(ToolRegistry registry) {
         // 创建
@@ -176,7 +199,11 @@ public class SkillTool {
     }
 
     /**
-     * 创建skill
+     * 创建新技能，写入磁盘并返回技能元信息。
+     *
+     * @param args {@code name}（技能名）、{@code description}（描述）、
+     *             {@code content}（执行指令）、{@code tags}（可选标签列表）
+     * @return JSON 格式结果，成功时含 {@code success=true} + 技能详情
      */
     private static String createSkill(Map<String, Object> args) {
         String name = (String) args.get("name");
@@ -220,7 +247,10 @@ public class SkillTool {
     }
 
     /**
-     * Search skills.
+     * 按关键词搜索技能，匹配名称、描述、标签和正文内容。
+     *
+     * @param args {@code query}（搜索关键词）、{@code limit}（最大返回数，默认 10）
+     * @return JSON 格式结果，含 {@code results} 列表和 {@code count}
      */
     private static String searchSkills(Map<String, Object> args) {
         String query = (String) args.get("query");
@@ -257,7 +287,10 @@ public class SkillTool {
     }
 
     /**
-     * Get a skill.
+     * 按名称获取技能的完整信息（含正文内容和所有元数据）。
+     *
+     * @param args {@code name}（技能名称）
+     * @return JSON 格式结果，含技能全部字段，未找到时返回错误
      */
     private static String getSkill(Map<String, Object> args) {
         String name = (String) args.get("name");
@@ -291,7 +324,11 @@ public class SkillTool {
     }
 
     /**
-     * Update a skill.
+     * 更新已有技能的内容，版本号自动 +1，更新原因记录到元数据。
+     *
+     * @param args {@code name}（技能名称）、{@code content}（新内容）、
+     *             {@code reason}（更新原因，存入 metadata.last_patch_reason）
+     * @return JSON 格式结果，成功时含 {@code success=true}
      */
     private static String updateSkill(Map<String, Object> args) {
         String name = (String) args.get("name");
@@ -330,7 +367,10 @@ public class SkillTool {
     }
 
     /**
-     * Delete a skill.
+     * 删除指定技能（递归删除整个技能目录）。
+     *
+     * @param args {@code name}（要删除的技能名称）
+     * @return JSON 格式结果，成功时含 {@code success=true}
      */
     private static String deleteSkill(Map<String, Object> args) {
         String name = (String) args.get("name");
@@ -358,7 +398,12 @@ public class SkillTool {
     }
 
     /**
-     * List all skills.
+     * 列出所有可用技能，按更新时间倒序排列。
+     *
+     * <p>合并用户技能目录和内置技能目录的结果，用户技能优先覆盖同名内置技能。</p>
+     *
+     * @param args {@code limit}（最大返回数，默认 50）
+     * @return JSON 格式结果，含 {@code results} 列表、{@code count} 和 {@code total}
      */
     private static String listSkills(Map<String, Object> args) {
         int limit = args.containsKey("limit") ? ((Number) args.get("limit")).intValue() : 50;
@@ -389,4 +434,3 @@ public class SkillTool {
         }
     }
 }
-

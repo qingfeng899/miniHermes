@@ -96,8 +96,18 @@ public class KnowledgeExtractor {
      */
     public ExtractionResult onSessionEnd(String sessionId ,List<ModelMessage> messages) {
         // 前置检查：自动提取关闭或消息数不足时，直接返回空结果
-        if (!autoExtractEnabled || messages.size() < minMessagesForExtraction) {
+        if (!autoExtractEnabled) {
             return ExtractionResult.empty();
+        }
+
+        int userCount = 0;
+        for (ModelMessage message : messages) {
+            if ("user".equals(message.getRole())) {
+                userCount++;
+            }
+        }
+        if (userCount < minMessagesForExtraction){
+            return  ExtractionResult.empty();
         }
 
         ExtractionResult result = new ExtractionResult();
@@ -215,7 +225,6 @@ public class KnowledgeExtractor {
      * <p>提取流程分三步：</p>
      * <ol>
      *     <li>调用 {@link #formatConversation(List)} 将消息列表拼成纯文本对话</li>
-     *     <li>调用 {@link #buildInsightExtractionPrompt(String)} 构建提取提示词</li>
      *     <li>调用 {@link #callExtractionModel(String)} 让模型分析并返回洞察</li>
      *     <li>调用 {@link #parseInsights(String)} 解析模型输出为结构化列表</li>
      * </ol>

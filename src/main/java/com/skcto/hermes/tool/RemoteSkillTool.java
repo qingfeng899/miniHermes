@@ -2,6 +2,7 @@ package com.skcto.hermes.tool;
 
 
 import com.skcto.hermes.bean.ToolEntry;
+import com.skcto.hermes.constant.Constants;
 import com.skcto.hermes.http.SkillHubClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,20 +13,44 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * Remote skill installation tools using SkillHubClient.
- * Allows installing, updating, and managing skills from remote registries.
+ * <h3>远程技能管理工具集</h3>
+ * <p>为 LLM 提供远程技能注册表的安装、搜索、更新、卸载能力的工具注册器，
+ * 底层通过 {@link com.skcto.hermes.http.SkillHubClient} 与远程仓库通信。</p>
+ *
+ * <h3>本地存储</h3>
+ * <p>所有安装的技能保存在 {@code ~/.skhermes/skills/} 目录下，
+ * 安装时从远程下载 ZIP 包并解压到本地。</p>
+ *
+ * <h3>注册的工具</h3>
+ * <table>
+ *     <tr><td>📥 skill_install</td><td>从远程注册表安装指定技能（可指定版本，默认 latest）</td></tr>
+ *     <tr><td>🔍 skill_search_remote</td><td>在远程注册表中搜索技能</td></tr>
+ *     <tr><td>🔄 skill_update_remote</td><td>将已安装技能更新到最新版本</td></tr>
+ *     <tr><td>🗑️ skill_uninstall</td><td>卸载本地已安装的技能</td></tr>
+ *     <tr><td>📚 skill_list_installed</td><td>列出所有本地已安装的技能</td></tr>
+ *     <tr><td>⚡ skill_sync_all</td><td>将所有已安装技能批量更新到最新版本</td></tr>
+ * </table>
+ *
+ * @see com.skcto.hermes.http.SkillHubClient
  */
 public class RemoteSkillTool {
     private static final Logger logger = LoggerFactory.getLogger(RemoteSkillTool.class);
+
+    /** 技能仓库客户端，指向 {@code ~/.skhermes/skills/} 本地目录 */
     private static final SkillHubClient skillHubClient = new SkillHubClient(
-            java.nio.file.Paths.get(System.getProperty("user.home"), ".skhermes", "skills")
+            Constants.getHermesHome().resolve("skills")
     );
 
     /**
-     * Register remote skill management tools.
+     * 向工具注册器注册所有远程技能管理工具。
+     *
+     * <p>注册的工具按 {@code toolset = "remote_skills"} 分组，
+     * 便于在 tool list 中按工具集过滤展示。
+     *
+     * @param registry 工具注册表{@link ToolRegistry}的单例实例
      */
     public static void registerTo(ToolRegistry registry) {
-        // skill_install - Install a skill from remote registry
+        // skill_install - 从远程注册表安装技能
         registry.register(new ToolEntry.Builder()
                 .name("skill_install")
                 .toolset("remote_skills")
@@ -50,7 +75,7 @@ public class RemoteSkillTool {
                 .emoji("📥")
                 .build());
 
-        // skill_search_remote - Search for skills in remote registry
+        // skill_search_remote - 在远程注册表中搜索技能
         registry.register(new ToolEntry.Builder()
                 .name("skill_search_remote")
                 .toolset("remote_skills")
@@ -76,7 +101,7 @@ public class RemoteSkillTool {
                 .emoji("🔍")
                 .build());
 
-        // skill_update_remote - Update an installed skill to latest version
+        // skill_update_remote - 将已安装技能更新到最新版本
         registry.register(new ToolEntry.Builder()
                 .name("skill_update_remote")
                 .toolset("remote_skills")
@@ -97,7 +122,7 @@ public class RemoteSkillTool {
                 .emoji("🔄")
                 .build());
 
-        // skill_uninstall - Uninstall a skill
+        // skill_uninstall - 卸载本地已安装的技能
         registry.register(new ToolEntry.Builder()
                 .name("skill_uninstall")
                 .toolset("remote_skills")
@@ -118,7 +143,7 @@ public class RemoteSkillTool {
                 .emoji("🗑️")
                 .build());
 
-        // skill_list_installed - List all installed skills
+        // skill_list_installed - 列出所有本地已安装的技能
         registry.register(new ToolEntry.Builder()
                 .name("skill_list_installed")
                 .toolset("remote_skills")
@@ -133,7 +158,7 @@ public class RemoteSkillTool {
                 .emoji("📚")
                 .build());
 
-        // skill_sync_all - Sync all installed skills to latest versions
+        // skill_sync_all - 将所有已安装技能批量更新到最新版本
         registry.register(new ToolEntry.Builder()
                 .name("skill_sync_all")
                 .toolset("remote_skills")
@@ -149,8 +174,21 @@ public class RemoteSkillTool {
                 .build());
     }
 
+    // ==================== Handler Methods ====================
+
     /**
-     * Install a skill from remote registry.
+     * 从远程注册表安装指定技能到本地。
+     *
+     * @param args 包含 skill_id（必填）和 version（可选，默认 latest）
+     * @return 格式化结果：
+     * <pre>{@code
+     * {
+     *   "success": true,
+     *   "message": "Skill 'xxx' installed successfully",
+     *   "skill_id": "xxx",
+     *   "version": "latest"
+     * }
+     * }</pre>
      */
     private static String installSkill(Map<String, Object> args) {
         String skillId = (String) args.get("skill_id");
@@ -181,7 +219,19 @@ public class RemoteSkillTool {
     }
 
     /**
-     * Search for skills in remote registry.
+     * 在远程注册表中搜索技能。
+     *
+     * <p>返回的每条技能信息包含 id、name、description、version、author、rating。</p>
+     *
+     * @param args 包含 query（搜索关键词）和 limit（最大返回数，默认 10）
+     * @return 格式化结果：
+     * <pre>{@code
+     * {
+     *   "query": "python",
+     *   "results": [{"id": "...", "name": "...", "version": "1.0", ...}],
+     *   "count": 5
+     * }
+     * }</pre>
      */
     private static String searchRemoteSkills(Map<String, Object> args) {
         String query = (String) args.get("query");
@@ -218,7 +268,17 @@ public class RemoteSkillTool {
     }
 
     /**
-     * Update a skill to latest version.
+     * 将已安装技能更新到远程最新版本。
+     *
+     * @param args 包含 skill_id（已安装技能的 ID）
+     * @return 格式化结果：
+     * <pre>{@code
+     * {
+     *   "success": true,
+     *   "message": "Skill 'xxx' updated successfully",
+     *   "skill_id": "xxx"
+     * }
+     * }</pre>
      */
     private static String updateSkill(Map<String, Object> args) {
         String skillId = (String) args.get("skill_id");
@@ -247,7 +307,17 @@ public class RemoteSkillTool {
     }
 
     /**
-     * Uninstall a skill.
+     * 卸载本地已安装的技能。
+     *
+     * @param args 包含 skill_id（要卸载的技能 ID）
+     * @return 格式化结果：
+     * <pre>{@code
+     * {
+     *   "success": true,
+     *   "message": "Skill 'xxx' uninstalled successfully",
+     *   "skill_id": "xxx"
+     * }
+     * }</pre>
      */
     private static String uninstallSkill(Map<String, Object> args) {
         String skillId = (String) args.get("skill_id");
@@ -276,7 +346,16 @@ public class RemoteSkillTool {
     }
 
     /**
-     * List all installed skills.
+     * 列出所有本地已安装的技能。
+     *
+     * @param args 无参数
+     * @return 格式化结果：
+     * <pre>{@code
+     * {
+     *   "installed_skills": ["skill-a", "skill-b"],
+     *   "count": 2
+     * }
+     * }</pre>
      */
     private static String listInstalledSkills(Map<String, Object> args) {
         try {
@@ -294,7 +373,19 @@ public class RemoteSkillTool {
     }
 
     /**
-     * Sync all installed skills to latest versions.
+     * 将所有已安装技能批量更新到最新版本。
+     *
+     * @param args 无参数
+     * @return 格式化结果，包含每个技能的更新成功/失败详情：
+     * <pre>{@code
+     * {
+     *   "success": true,
+     *   "total": 5,
+     *   "successful_updates": 4,
+     *   "failed_updates": 1,
+     *   "details": {"skill-a": true, "skill-b": false}
+     * }
+     * }</pre>
      */
     private static String syncAllSkills(Map<String, Object> args) {
         try {
