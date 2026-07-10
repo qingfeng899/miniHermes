@@ -23,18 +23,12 @@ public class MCPTool {
     private static final Logger logger = LoggerFactory.getLogger(MCPTool.class);
     private static final ObjectMapper mapper = new ObjectMapper();
 
-    private final Map<String, MCPServer> servers;
-
-    public MCPTool() {
-        this.servers = new HashMap<>();
-
-        loadServers();
-    }
+    private static final Map<String, MCPServer> servers = new HashMap<>();
 
     /**
      * 加载MCP服务器
      */
-    public void loadServers() {
+    public static void loadServers() {
         // Example: MCP_SERVER_1_NAME=filesystem, MCP_SERVER_1_URL=http://localhost:3001
         for (int i = 1; i <= 10; i++) {
             String name = System.getenv("MCP_SERVER_" + i + "_NAME");
@@ -45,7 +39,8 @@ public class MCPTool {
         }
     }
 
-    public void registerTo(ToolRegistry registry) {
+    public static void  registerTo(ToolRegistry registry) {
+        loadServers();
         registry.register(new ToolEntry.Builder()
                 .name("mcp_list_servers")
                 .toolset("mcp")
@@ -59,7 +54,7 @@ public class MCPTool {
                         "parameters", Map.of("type", "object",
                                 "properties", Map.of("server", Map.of("type", "string")),
                                 "required", List.of("server"))))
-                .handler(this::listTools).emoji("🔧").build());
+                .handler(MCPTool::listTools).emoji("🔧").build());
 
         registry.register(new ToolEntry.Builder()
                 .name("mcp_call")
@@ -71,7 +66,7 @@ public class MCPTool {
                                         "tool", Map.of("type", "string"),
                                         "arguments", Map.of("type", "object")),
                                 "required", List.of("server", "tool"))))
-                .handler(this::callTool).emoji("⚡").build());
+                .handler(MCPTool::callTool).emoji("⚡").build());
 
         registry.register(new ToolEntry.Builder()
                 .name("mcp_add_server")
@@ -82,10 +77,10 @@ public class MCPTool {
                                         "name", Map.of("type", "string"),
                                         "url", Map.of("type", "string")),
                                 "required", List.of("name", "url"))))
-                .handler(this::addServer).emoji("➕").build());
+                .handler(MCPTool::addServer).emoji("➕").build());
     }
 
-    private String listServers() {
+    private static String listServers() {
         List<Map<String, String>> serverList = new ArrayList<>();
         for (MCPServer server : servers.values()) {
             serverList.add(Map.of("name", server.name, "url", server.url));
@@ -93,16 +88,20 @@ public class MCPTool {
         return ToolRegistry.toolResult(Map.of("servers", serverList));
     }
 
-    public String listTools(Map<String, Object> args) {
+    private static String listTools(Map<String, Object> args) {
         String serverName = (String) args.get("server");
-        MCPServer server = servers.get(serverName);
 
+        String validationError = validateRequired("server", serverName);
+        if (validationError != null) {
+            return validationError;
+        }
+
+        MCPServer server = servers.get(serverName);
         if (server == null) {
             return ToolRegistry.toolError("Server not found: " + serverName);
         }
 
         try {
-
             var transport = HttpClientStreamableHttpTransport
                     .builder(server.url)
                     .build();
@@ -113,24 +112,25 @@ public class MCPTool {
             McpSchema.ListToolsResult listToolsResult = client.listTools();
             List<McpSchema.Tool> tools = listToolsResult.tools();
 
-            //将上面tools转换成JsonNode
             JsonNode result = mapper.valueToTree(tools);
 
             return ToolRegistry.toolResult(Map.of("tools", result.toString()));
         } catch (Exception e) {
+            logger.error("MCP list tools failed: {}", e.getMessage(), e);
             return ToolRegistry.toolError("Failed: " + e.getMessage());
         }
     }
 
 
-    /**
-     * 调用MCP工具
-     * @param args
-     * @return
-     */
-    public String callTool(Map<String, Object> args) {
+    private static String callTool(Map<String, Object> args) {
         String serverName = (String) args.get("server");
         String toolName = (String) args.get("tool");
+
+        String validationError = validateRequired("server", serverName, "tool", toolName);
+        if (validationError != null) {
+            return validationError;
+        }
+
         @SuppressWarnings("unchecked")
         Map<String, Object> arguments = (Map<String, Object>) args.getOrDefault("arguments", Map.of());
 
@@ -152,16 +152,35 @@ public class MCPTool {
 
             return ToolRegistry.toolResult(Map.of("result", result.toString()));
         } catch (Exception e) {
+            logger.error("MCP call tool failed: {}", e.getMessage(), e);
             return ToolRegistry.toolError("Call failed: " + e.getMessage());
         }
     }
 
-    private String addServer(Map<String, Object> args) {
+    private static String addServer(Map<String, Object> args) {
         String name = (String) args.get("name");
         String url = (String) args.get("url");
 
+        String validationError = validateRequired("name", name, "url", url);
+        if (validationError != null) {
+            return validationError;
+        }
+
         servers.put(name, new MCPServer(name, url));
         return ToolRegistry.toolResult(Map.of("added", name, "url", url));
+    }
+
+    // ==================== Helper Methods ====================
+
+    private static String validateRequired(Object... pairs) {
+        for (int i = 0; i < pairs.length; i += 2) {
+            String name = (String) pairs[i];
+            String value = (String) pairs[i + 1];
+            if (value == null || value.trim().isEmpty()) {
+                return ToolRegistry.toolError(name + " 是必填项");
+            }
+        }
+        return null;
     }
 
     record MCPServer(String name, String url) {
