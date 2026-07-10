@@ -1,0 +1,22 @@
+<configuration>
+    <!-- 控制台输出 -->
+    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- Hermes 自身：INFO -->
+    <logger name="com.skcto.hermes" level="INFO" />
+
+    <!-- MCP SDK：只显示警告和错误 -->
+    <logger name="io.modelcontextprotocol" level="WARN" />
+
+    <!-- Reactor 底层也关掉 -->
+    <logger name="reactor" level="WARN" />
+
+    <!-- 根日志 -->
+    <root level="INFO">
+        <appender-ref ref="STDOUT" />
+    </root>
+</configuration>

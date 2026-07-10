@@ -52,6 +52,7 @@ public class ToolRegistry {
         MemoryTool.registerTo(this);
         SkillTool.registerTo(this);
         RemoteSkillTool.registerTo(this);
+        MCPTool.registerTo(this);
     }
 
     /**

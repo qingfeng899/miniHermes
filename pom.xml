@@ -76,6 +76,17 @@
         <version>5.10.2</version>
         <scope>test</scope>
       </dependency>
+      <!-- Browser Automation -->
+      <dependency>
+          <groupId>com.microsoft.playwright</groupId>
+          <artifactId>playwright</artifactId>
+          <version>1.43.0</version>
+      </dependency>
+      <dependency>
+          <groupId>io.modelcontextprotocol.sdk</groupId>
+          <artifactId>mcp</artifactId>
+          <version>0.18.1</version>  <!-- check latest on Maven Central -->
+      </dependency>
   </dependencies>
 
 
