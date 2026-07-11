@@ -160,7 +160,7 @@ public class SkillManager {
      * 内置同名技能被跳过）。结果按更新时间倒序排列。</p>
      * <p>底层调用{@link #loadSkillFromFile(Path)}反序列化成java对象</p>
      *
-     * @return 去重后的技能列表，按更新时间排序（最新的在前）
+     * @return <b>反序列化：</b>去重后的技能列表，按更新时间排序（最新的在前）
      */
     public List<Skill> listSkills() {
         List<Skill> skills = new ArrayList<>();
@@ -239,6 +239,8 @@ public class SkillManager {
 
             Skill skill = new Skill();
             skill.setContent(skillContent);
+            skill.setCreatedAt(Instant.EPOCH); // 默认值，防止 NPE
+            skill.setUpdatedAt(Instant.EPOCH);
 
             // 解析数据
             for (String line : frontmatter.split("\\n")) {

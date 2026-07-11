@@ -9,7 +9,7 @@ import com.skcto.hermes.compress.ContextCompressor;
 import com.skcto.hermes.config.HermesConfig;
 import com.skcto.hermes.constant.Constants;
 import com.skcto.hermes.extract.KnowledgeExtractor;
-import com.skcto.hermes.feishu.FeiShuClient;
+
 import com.skcto.hermes.http.ModelClient;
 import com.skcto.hermes.manager.MemoryManager;
 import com.skcto.hermes.manager.SessionManager;
@@ -78,11 +78,7 @@ public class Agent {
     /** 缓存的工具定义列表，构造时构建一次，后续请求复用 */
     private final List<Map<String, Object>> toolDefinitions;
 
-//    private final String sessionId = "cli" + UUID.randomUUID().toString().substring(0, 8);
-
-    private final String sessionId = "cli"
-            + Long.toString(System.currentTimeMillis(), 36)
-            + Long.toString(ThreadLocalRandom.current().nextLong(36 * 36), 36);
+    private String sessionId;
 
     /** 对话历史，模型协议层的消息序列 */
     private int maxToolRounds = 10;
@@ -97,12 +93,10 @@ public class Agent {
     // Context compression
     private ContextCompressor contextCompressor;
     private CompressionService compressionService;
-    private static final int COMPRESSION_THRESHOLD = 4000;
+    private static final int COMPRESSION_THRESHOLD = 400;
 
-
-    //飞书
-    private FeiShuClient feiShuClient;
-
+    /** 当前平台标识，影响 system prompt 中的平台提示 */
+    private String platform = "cli";
 
     /**
      * 构造 Agent 实例。
@@ -116,13 +110,24 @@ public class Agent {
         this.toolDefinitions = buildToolsDefinition();
         this.maxToolRounds = config.getMaxTurns();
 
-        this.contextCompressor = new ContextCompressor(10);
+        this.contextCompressor = new ContextCompressor(config.getMaxTokens());
         this.compressionService = new CompressionService(config);
 
-        this.feiShuClient = new FeiShuClient();
+        this.sessionId = "cli"
+                + Long.toString(System.currentTimeMillis(), 36)
+                + Long.toString(ThreadLocalRandom.current().nextLong(36 * 36), 36);
 
         initializeLearningComponent();
+    }
 
+    /** 设置当前平台标识，影响 system prompt 中的平台提示 */
+    public void setPlatform(String platform) {
+        this.platform = platform;
+    }
+
+    /** 设置自定义 sessionId（用于飞书等多平台场景，每个用户独立会话） */
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
 
@@ -187,10 +192,13 @@ public class Agent {
                     break;
                 }
 
-                if (!processUserMessage(input)) {
+                String reply = processUserMessage(input);
+                if (reply == null) {
                     completed = false;
                     break;
                 }
+                System.out.println("\n" + B + CYAN + "  ◈ Hermes" + R + "\n" + GRAY + "  " + "-".repeat(40) + R);
+                System.out.println("  " + reply.replace("\n", "\n  "));
 
             } catch (IOException e) {
                 logger.error("Error reading input or communicating with model: ", e);
@@ -206,13 +214,13 @@ public class Agent {
 
     /**
      * 处理单条用户输入，驱动"模型-工具-模型"闭环直到获得最终回复。
-     *<p>每一轮对话结束都保存一次session</p>
-     * <p>流程：用户消息入历史 → 请求模型 → 若返回 tool_calls 则执行工具并回填结果
-     * → 再次请求 → 重复直到模型返回纯文本回复。</p>
      *
-     * @return true 正常结束，false 超过最大工具调用轮次被强制终止
+     * <p>此方法不执行任何 I/O，只返回最终回复文本。展示方式由调用方决定。</p>
+     *
+     * @param input 用户输入文本
+     * @return 最终回复文本，超时/异常返回 null
      */
-    public boolean processUserMessage(String input) {
+    public String processUserMessage(String input) {
         conversationHistory.add(ModelMessage.user(input));
 
         int round = 0;
@@ -223,34 +231,19 @@ public class Agent {
                 ChatCompletionResponse response = modelClient.chatCompletion(conversationHistory, toolDefinitions, false);
 
                 ModelMessage assistentMessage = response.getMessage();
-                if(assistentMessage == null){
+                if (assistentMessage == null) {
                     break;
                 }
                 conversationHistory.add(assistentMessage);
-                if (response.hasToolCalls()){
-                    if (assistentMessage.getContent() != null) {
-                        // UI: AI 回复头 + 内容
-                        System.out.println("\n" + B + CYAN + "  ◈ Hermes" + R + "\n" + GRAY + "  " + "-".repeat(40) + R);
-                        System.out.println("  " + assistentMessage.getContent().replace("\n", "\n  "));
-                    }
-                    //执行工具
+                if (response.hasToolCalls()) {
                     List<ToolCall> toolCalls = assistentMessage.getToolCalls();
                     for (ToolCall toolCall : toolCalls) {
-                        System.out.println("  " + GRAY + "... " + toolCall.getFunction().getName() + R);  // UI: 工具名称
                         String result = executeToolCall(toolCall);
                         conversationHistory.add(ModelMessage.tool(result, toolCall.getId()));
                     }
-
-                }else {
-                    //没有工具调用
-                    String content = assistentMessage.getContent();
-                    // UI: AI 回复头 + 内容
-                    System.out.println("\n" + B + CYAN + "  ◈ Hermes" + R + "\n" + GRAY + "  " + "-".repeat(40) + R);
-                    System.out.println("  " + content.replace("\n", "\n  "));
-
-                    //无工具调用，正常结束
+                } else {
                     persistSession();
-                    return true;
+                    return assistentMessage.getContent();
                 }
 
             } catch (IOException e) {
@@ -259,10 +252,8 @@ public class Agent {
         }
 
         logger.warn("工具调用已达最大轮次 {}，强制终止当前对话", maxToolRounds);
-        //异常结束，保存session
         persistSession();
-        return false;
-
+        return null;
     }
 
 
@@ -406,9 +397,9 @@ public class Agent {
         // Skills
         prompt.append(Constants.SKILLS_GUIDANCE).append("\n\n");
 
-        // 平台提示（命令行模式）
-        String platformHint = Constants.PLATFORM_HINTS.get("cli");
-        if (platformHint != null) {
+        // 平台提示
+        String platformHint = Constants.PLATFORM_HINTS.getOrDefault(platform, "");
+        if (!platformHint.isEmpty()) {
             prompt.append(platformHint).append("\n\n");
         }
 
@@ -500,6 +491,7 @@ public class Agent {
 
             //估算压缩后的tokens
             int compressedTokens = contextCompressor.estimateTokens(compressed);
+            logger.debug("压缩后的tokens: {},达到level2需要400", compressedTokens);
 
             //判断是否需要Level 2:压缩
             if(compressedTokens > COMPRESSION_THRESHOLD){

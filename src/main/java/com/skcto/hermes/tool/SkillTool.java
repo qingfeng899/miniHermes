@@ -312,8 +312,8 @@ public class SkillTool {
                     "content", skill.getContent(),
                     "tags", skill.getTags(),
                     "version", skill.getVersion(),
-                    "created_at", skill.getCreatedAt().toString(),
-                    "updated_at", skill.getUpdatedAt().toString(),
+                    "created_at", skill.getCreatedAt() != null ? skill.getCreatedAt().toString() : "",
+                    "updated_at", skill.getUpdatedAt() != null ? skill.getUpdatedAt().toString() : "",
                     "usage_count", skill.getUsageCount()
             ));
 

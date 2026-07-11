@@ -109,6 +109,12 @@ public class HermesConfig {
         tools.put("enabled", Arrays.asList("terminal", "file_operations"));
         cfg.put("tools", tools);
 
+        Map<String, Object> feiShu = new HashMap<>();
+        feiShu.put("appid", "");
+        feiShu.put("secret", "");
+        feiShu.put("openid", "");
+        cfg.put("fei_shu", feiShu);
+
         return cfg;
     }
 
@@ -134,6 +140,21 @@ public class HermesConfig {
 
     public int getMaxTurns() {
         return getFromYml("agent.max_turns", Constants.DEFAULT_MAX_ITERATIONS);
+    }
+
+    public int getMaxTokens(){
+        return  getFromYml("model.max_tokens", 400);
+    }
+
+    public String getFeiShuAppId() {
+        return getFromYml("fei_shu.appid", null);
+    }
+
+    public String getFeiShuSecret() {
+        return getFromYml("fei_shu.secret", null);
+    }
+    public String getFeiShuOpenId() {
+        return getFromYml("fei_shu.openid", null);
     }
 
     public int getGatewayTimeout() {

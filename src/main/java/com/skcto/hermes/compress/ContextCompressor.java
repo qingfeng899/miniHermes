@@ -83,6 +83,13 @@ public class ContextCompressor {
              //机械式压缩
              String summary = summarizer.summarize(olderMessages);
              compressed.add(ModelMessage.system("早期对话摘要" + summary));
+             // 至少保留 system + 最后一条用户消息，否则模型不知道要干嘛
+             for (int i = otherMessages.size() - 1; i >= 0; i--) {
+                 if ("user".equalsIgnoreCase(otherMessages.get(i).getRole())) {
+                     compressed.add(otherMessages.get(i));
+                     break;
+                 }
+             }
          }
 
          return compressed;

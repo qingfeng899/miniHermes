@@ -1,6 +1,7 @@
 package com.skcto.hermes;
 
 import com.skcto.hermes.commend.ChatCommend;
+import com.skcto.hermes.commend.FeishuCommend;
 import picocli.CommandLine;
 
 import java.util.concurrent.Callable;
@@ -10,7 +11,8 @@ import java.util.concurrent.Callable;
         mixinStandardHelpOptions = true, version = "0.1.0",
         description = "Hermes Agent - A versatile AI agent framework in Java.",
         subcommands = {
-            ChatCommend.class
+            ChatCommend.class,
+            FeishuCommend.class
         }
 )
 public class HermesAgent implements Callable<Integer> {
