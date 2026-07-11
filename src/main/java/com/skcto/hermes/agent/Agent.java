@@ -4,9 +4,12 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.skcto.hermes.bean.*;
 import com.skcto.hermes.collector.TrajectoryCollector;
+import com.skcto.hermes.compress.CompressionService;
+import com.skcto.hermes.compress.ContextCompressor;
 import com.skcto.hermes.config.HermesConfig;
 import com.skcto.hermes.constant.Constants;
 import com.skcto.hermes.extract.KnowledgeExtractor;
+import com.skcto.hermes.feishu.FeiShuClient;
 import com.skcto.hermes.http.ModelClient;
 import com.skcto.hermes.manager.MemoryManager;
 import com.skcto.hermes.manager.SessionManager;
@@ -82,7 +85,7 @@ public class Agent {
             + Long.toString(ThreadLocalRandom.current().nextLong(36 * 36), 36);
 
     /** 对话历史，模型协议层的消息序列 */
-    private static final int MAX_TOOL_ROUNDS = 10;
+    private int maxToolRounds = 10;
     private final List<ModelMessage> conversationHistory = new ArrayList<>();
 
     private final MemoryManager memoryManager = new MemoryManager();
@@ -90,6 +93,16 @@ public class Agent {
     private TrajectoryCollector trajectoryCollector;
     private KnowledgeExtractor knowledgeExtractor;
     private final SessionManager sessionManager = new SessionManager(Constants.getHermesHome().resolve("memory"));
+
+    // Context compression
+    private ContextCompressor contextCompressor;
+    private CompressionService compressionService;
+    private static final int COMPRESSION_THRESHOLD = 4000;
+
+
+    //飞书
+    private FeiShuClient feiShuClient;
+
 
     /**
      * 构造 Agent 实例。
@@ -101,8 +114,15 @@ public class Agent {
         this.config = config;
         this.modelClient = new ModelClient(config);
         this.toolDefinitions = buildToolsDefinition();
+        this.maxToolRounds = config.getMaxTurns();
+
+        this.contextCompressor = new ContextCompressor(10);
+        this.compressionService = new CompressionService(config);
+
+        this.feiShuClient = new FeiShuClient();
 
         initializeLearningComponent();
+
     }
 
 
@@ -192,13 +212,14 @@ public class Agent {
      *
      * @return true 正常结束，false 超过最大工具调用轮次被强制终止
      */
-    private boolean processUserMessage(String input) {
+    public boolean processUserMessage(String input) {
         conversationHistory.add(ModelMessage.user(input));
 
         int round = 0;
-        while (round < MAX_TOOL_ROUNDS) {
+        while (round < maxToolRounds) {
             round++;
             try {
+                applyContextCompression();
                 ChatCompletionResponse response = modelClient.chatCompletion(conversationHistory, toolDefinitions, false);
 
                 ModelMessage assistentMessage = response.getMessage();
@@ -237,12 +258,15 @@ public class Agent {
             }
         }
 
-        logger.warn("工具调用已达最大轮次 {}，强制终止当前对话", MAX_TOOL_ROUNDS);
+        logger.warn("工具调用已达最大轮次 {}，强制终止当前对话", maxToolRounds);
         //异常结束，保存session
         persistSession();
         return false;
 
     }
+
+
+
 
     /**
      * 解析工具调用参数并分发到 {@link ToolRegistry#dispatch} 执行。
@@ -374,7 +398,7 @@ public class Agent {
         prompt.append(Constants.TOOL_USE_ENFORCEMENT_GUIDANCE).append("\n\n");
 
         // 执行规范
-        prompt.append(Constants.EXECUTION_DISCIPLINE_GUIDANCE).append("\n\n");
+       // prompt.append(Constants.EXECUTION_DISCIPLINE_GUIDANCE).append("\n\n");
 
         // 会话回忆
         prompt.append(Constants.SESSION_SEARCH_GUIDANCE).append("\n\n");
@@ -412,22 +436,118 @@ public class Agent {
 //            }
 //        }
 
-        // 添加可用技能
-        prompt.append("\n").append(buildSkillsPrompt());
+        // 添加可用技能 开关
+//        prompt.append("\n").append(buildSkillsPrompt());
 
         return prompt.toString();
     }
 
-    //未完成
+    /**
+     * 构建已安装技能的 prompt 片段，在 Agent 启动时注入 system prompt。
+     * <p>利用{@link SkillManager#listSkills()}返回反序列化的{@link Skill}列表</p>
+     * <p>加载所有可用技能的名称、描述和标签，让 LLM 从对话一开始就知道
+     * 有哪些技能可用，无需先调用 {@code skill_list} 探查。</p>
+     *
+     * @return 格式化的技能列表 Markdown；无技能时返回空字符串
+     */
     private String buildSkillsPrompt() {
-//        ---
-//                name: skill-query-and-exit-handler
-//        description: 处理用户查询已安装技能列表和退出意图的工作流
-//                ---
-//                我像在项目启动时把skill的metadata读进去
         SkillManager skillManager = new SkillManager();
-        skillManager.listSkills();
+        List<Skill> skills = skillManager.listSkills();
 
-        return "";
+        if (skills.isEmpty()) {
+            return "";
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("## 已安装技能\n\n");
+        sb.append("以下是当前可用的技能，你可以通过 skill_get 查看完整内容，通过 skill_search 按关键词搜索：\n\n");
+
+        for (Skill skill : skills) {
+            //skill名字
+            sb.append("- **").append(skill.getName()).append("**");
+            //skill描述
+            if (skill.getDescription() != null && !skill.getDescription().isEmpty()) {
+                sb.append(": ").append(skill.getDescription());
+            }
+            //skill标签
+            if (skill.getTags() != null && !skill.getTags().isEmpty()) {
+                sb.append("  [标签: ").append(String.join(", ", skill.getTags())).append("]");
+            }
+            sb.append("\n");
+        }
+
+        return sb.toString();
+    }
+
+    /**
+     * 压缩上下文方法（第一层）
+     * <p>自动判断是否需要压缩</p>
+     * <p>上游{@link #processUserMessage(String)}调用</p>
+     *
+     */
+    private void applyContextCompression(){
+        //估算token
+        int estimatedTokens = contextCompressor.estimateTokens(conversationHistory);
+
+        // Level 1: 检查是否需要本地压缩
+        if (estimatedTokens > contextCompressor.getTargetTokens()){
+            logger.info("第一层压缩……");
+            List<ModelMessage> compressed = contextCompressor.compress(conversationHistory);
+
+            // 应用压缩后的内容
+            conversationHistory.clear();
+            conversationHistory.addAll(compressed);
+
+            //估算压缩后的tokens
+            int compressedTokens = contextCompressor.estimateTokens(compressed);
+
+            //判断是否需要Level 2:压缩
+            if(compressedTokens > COMPRESSION_THRESHOLD){
+                applyLLMBasedCompression();
+            }
+        }
+    }
+
+    /**
+     * 压缩上下文方法（第二层）
+     */
+    private void applyLLMBasedCompression() {
+        logger.info("第二层压缩……");
+
+        try {
+            // 保存系统消息
+            List<ModelMessage> systemMessages = new ArrayList<>();
+            for (ModelMessage msg : conversationHistory) {
+                if ("system".equals(msg.getRole())) {
+                    systemMessages.add(msg);
+                }
+            }
+
+            // 格式化聊天数据
+            StringBuilder conversationText = new StringBuilder();
+            for (ModelMessage msg : conversationHistory) {
+                if (msg.getRole() != null && msg.getContent() != null) {
+                    conversationText.append(msg.getRole()).append(": ")
+                            .append(msg.getContent()).append("\n\n");
+                }
+            }
+
+
+            String compressedText = compressionService.compress(conversationText.toString());
+
+
+            // 应用压缩后的数据
+            conversationHistory.clear();
+            conversationHistory.addAll(systemMessages);
+            // 添加压缩总结
+            conversationHistory.add(ModelMessage.system(
+                    "[Compressed Conversation History]\n" + compressedText));
+
+            int finalTokens = contextCompressor.estimateTokens(conversationHistory);
+        } catch (Exception e) {
+            logger.error("LLM压缩失败", e);
+            throw new RuntimeException(e);
+        }
+
     }
 }
