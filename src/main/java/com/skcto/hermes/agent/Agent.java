@@ -93,7 +93,7 @@ public class Agent {
     // Context compression
     private ContextCompressor contextCompressor;
     private CompressionService compressionService;
-    private static final int COMPRESSION_THRESHOLD = 40;
+    private static final int COMPRESSION_THRESHOLD = 4000;
 
     /** 当前平台标识，影响 system prompt 中的平台提示 */
     private String platform = "cli";
