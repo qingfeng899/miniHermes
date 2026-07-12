@@ -50,7 +50,7 @@ public class CompressionService {
 
     private String buildCompressionPrompt(String conversation) {
         return """
-                压缩以下对话历史，同时保留：
+                压缩以下对话历史，同时保留用户的最后一条问题，以能继续对话：
                 - 关键事实和重要信息
                 - 做出的重要决策
                 - 行动项和待办事项

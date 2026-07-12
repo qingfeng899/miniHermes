@@ -55,7 +55,7 @@ public class ChatSummarizer {
         List<ModelMessage> filtered = filterLowInfo(messages);
 
         // 合并连续同人消息
-//        List<ModelMessage> merged = mergeContinuous(filtered);
+        List<ModelMessage> merged = mergeContinuous(filtered);
 
         // 生成压缩摘要行（保留重要+去重相似）
         List<String> compressedLines = buildCompressedLines(filtered);
@@ -65,6 +65,31 @@ public class ChatSummarizer {
     }
 
 
+    private List<ModelMessage> mergeContinuous(List<ModelMessage> messages) {
+        if (messages.isEmpty()) return messages;
+        List<ModelMessage> result = new ArrayList<>();
+        ModelMessage prev = messages.get(0);
+        StringBuilder buf = new StringBuilder(prev.getContent() != null ? prev.getContent() : "");
+
+        for (int i = 1; i < messages.size(); i++) {
+            ModelMessage cur = messages.get(i);
+            String prevSender = prev.getRole() != null ? prev.getRole() : "unknown";
+            String curSender = cur.getRole() != null ? cur.getRole() : "unknown";
+
+            if (curSender.equals(prevSender)) {
+                // 同一个人连续发言，合并
+                buf.append("；").append(cur.getContent() != null ? cur.getContent() : "");
+            } else {
+                ModelMessage merged = new ModelMessage(prev.getRole(), buf.toString());
+                result.add(merged);
+                prev = cur;
+                buf = new StringBuilder(cur.getContent() != null ? cur.getContent() : "");
+            }
+        }
+        ModelMessage lastMerged = new ModelMessage(prev.getRole(), buf.toString());
+        result.add(lastMerged);
+        return result;
+    }
 
     /**
      * 过滤低信息量消息

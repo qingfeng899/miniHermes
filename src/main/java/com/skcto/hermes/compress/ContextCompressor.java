@@ -1,7 +1,6 @@
 package com.skcto.hermes.compress;
 
 import com.skcto.hermes.bean.ModelMessage;
-import com.skcto.hermes.constant.Constants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,58 +41,82 @@ public class ContextCompressor {
      * @param history
      * @return
      */
-     public List<ModelMessage> compress (List<ModelMessage> history) {
-         //查看历史对话是否达到目标 token 阈值
-         int estimatedTokens = estimateTokens(history);
-         if (estimatedTokens <= targetTokens) {
-             //如果已满足目标，则返回原始对话
-             return history;
-         }
+    public List<ModelMessage> compress(List<ModelMessage> history) {
+        //查看历史对话是否达到目标 token 阈值
+        int estimatedTokens = estimateTokens(history);
+        if (estimatedTokens <= targetTokens) {
+            //如果已满足目标，则返回原始对话
+            return history;
+        }
 
-         //执行压缩逻辑
-         //压缩：系统消息和最近消息，总结中间部分
-         List<ModelMessage> compressed = new ArrayList<>();
+        //执行压缩逻辑
+        //压缩：系统消息和最近消息，总结中间部分
+        List<ModelMessage> compressed = new ArrayList<>();
 
-         List<ModelMessage> systemMessages = new ArrayList<>();
-         List<ModelMessage> otherMessages = new ArrayList<>();
-         //处理系统和其他消息
-         for (ModelMessage message : history) {
-             if ("system".equalsIgnoreCase(message.getRole())) {
-                 systemMessages.add(message);
-             } else {
-                 otherMessages.add(message);
-             }
-         }
+        List<ModelMessage> systemMessages = new ArrayList<>();
+        List<ModelMessage> otherMessages = new ArrayList<>();
+        //处理系统和其他消息
+        for (ModelMessage message : history) {
+            if ("system".equalsIgnoreCase(message.getRole())) {
+                systemMessages.add(message);
+            } else {
+                otherMessages.add(message);
+            }
+        }
 
-         //估算系统消息
-         int systemTokens = estimateTokens(systemMessages);
-         int availableTokens = targetTokens - systemTokens;
-         if (availableTokens <= 0) {
-             logger.warn("系统提示词{}超出tokens限制: {}", systemTokens, targetTokens);
-             return compressed;
-         }
+        //系统消息保持不变
+        compressed.addAll(systemMessages);
 
-         //系统消息不压缩
-         compressed.addAll(systemMessages);
+        //估算系统消息，超出阈值便不压缩
+        int systemTokens = estimateTokens(systemMessages);
+        int availableTokens = targetTokens - systemTokens;
+        if (availableTokens <= 0) {
+            logger.warn("系统提示词{}超出tokens限制: {}，保留系统消息", systemTokens, targetTokens);
+            return compressed;
+        }
 
-         List<ModelMessage> recentMessages = extractRecentMessages(otherMessages, availableTokens);
-         //压缩剩余消息
-         List<ModelMessage> olderMessages = otherMessages.subList(0, otherMessages.size() - recentMessages.size());
-         if (!olderMessages.isEmpty()) {
-             //机械式压缩
-             String summary = summarizer.summarize(olderMessages);
-             compressed.add(ModelMessage.system("早期对话摘要" + summary));
-             // 至少保留 system + 最后一条用户消息，否则模型不知道要干嘛
-             for (int i = otherMessages.size() - 1; i >= 0; i--) {
-                 if ("user".equalsIgnoreCase(otherMessages.get(i).getRole())) {
-                     compressed.add(otherMessages.get(i));
-                     break;
-                 }
-             }
-         }
+        List<ModelMessage> recentMessages = extractRecentMessages(otherMessages, availableTokens);
+        //压缩剩余消息
+        List<ModelMessage> olderMessages = otherMessages.subList(0, otherMessages.size() - recentMessages.size());
+        if (!olderMessages.isEmpty()) {
+            //机械式压缩
+            String summary = summarizer.summarize(olderMessages);
+            compressed.add( ModelMessage.assistant("早期对话摘要" + summary));
 
-         return compressed;
-     }
+        }
+
+
+//        // 滑动窗口内的最近消息原样保留
+//        compressed.addAll(recentMessages);
+
+        // 兜底：确保至少有一条 user 消息，否则模型不知道要干嘛
+
+        ModelMessage userQuestion = null;
+        for (int i = recentMessages.size() - 1; i >= 0; i--) {
+            if ("user".equalsIgnoreCase(recentMessages.get(i).getRole())) {
+                userQuestion = recentMessages.get(i);
+                break;
+            }
+        }
+        if(userQuestion!=null){
+            compressed.add(userQuestion);
+        }else {
+            logger.error("user还是没加上！！！！");
+        }
+
+//        boolean hasUser = recentMessages.stream()
+//                .anyMatch(m -> "user".equalsIgnoreCase(m.getRole()));
+//        if (!hasUser) {
+//            for (int i = otherMessages.size() - 1; i >= 0; i--) {
+//                if ("user".equalsIgnoreCase(otherMessages.get(i).getRole())) {
+//                    compressed.add(otherMessages.get(i));
+//                    break;
+//                }
+//            }
+//        }
+
+        return compressed;
+    }
 
     /**
      * 粗略估算token，不能用于计费（不准确）

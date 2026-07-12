@@ -93,7 +93,7 @@ public class Agent {
     // Context compression
     private ContextCompressor contextCompressor;
     private CompressionService compressionService;
-    private static final int COMPRESSION_THRESHOLD = 400;
+    private static final int COMPRESSION_THRESHOLD = 40;
 
     /** 当前平台标识，影响 system prompt 中的平台提示 */
     private String platform = "cli";
@@ -221,6 +221,11 @@ public class Agent {
      * @return 最终回复文本，超时/异常返回 null
      */
     public String processUserMessage(String input) {
+        // 确保对话历史以 system prompt 开头（飞书等非 CLI 场景自动注入）
+        if (conversationHistory.isEmpty() || !"system".equals(conversationHistory.get(0).getRole())) {
+            conversationHistory.add(0, ModelMessage.system(buildSystemPrompt()));
+        }
+
         conversationHistory.add(ModelMessage.user(input));
 
         int round = 0;
@@ -485,6 +490,11 @@ public class Agent {
             logger.info("第一层压缩……");
             List<ModelMessage> compressed = contextCompressor.compress(conversationHistory);
 
+            if (compressed.isEmpty()) {
+                logger.error("第一层压缩返回空列表，保留原始历史");
+                return;
+            }
+
             // 应用压缩后的内容
             conversationHistory.clear();
             conversationHistory.addAll(compressed);
@@ -528,12 +538,27 @@ public class Agent {
             String compressedText = compressionService.compress(conversationText.toString());
 
 
+            ModelMessage userQuestion = null;
+            for (int i = conversationHistory.size() - 1; i >= 0; i--) {
+                if ("user".equalsIgnoreCase(conversationHistory.get(i).getRole())) {
+                    userQuestion = conversationHistory.get(i);
+                    break;
+                }
+            }
+
             // 应用压缩后的数据
             conversationHistory.clear();
             conversationHistory.addAll(systemMessages);
             // 添加压缩总结
-            conversationHistory.add(ModelMessage.system(
+            conversationHistory.add(ModelMessage.assistant(
                     "[Compressed Conversation History]\n" + compressedText));
+
+            //兜底用户消息
+            boolean hasUser = conversationHistory.stream()
+                    .anyMatch(m -> "user".equalsIgnoreCase(m.getRole()));
+            if (!hasUser) {
+                conversationHistory.add(userQuestion);
+            }
 
             int finalTokens = contextCompressor.estimateTokens(conversationHistory);
         } catch (Exception e) {
