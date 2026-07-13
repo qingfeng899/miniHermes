@@ -44,6 +44,10 @@ public class MemoryManager {
     // 记忆缓存
     private List<String> memoryEntries = new ArrayList<>();
     private List<String> userEntries = new ArrayList<>();
+    // LRU 访问序：值越大表示越“新”
+    private final Map<String, Long> memoryUsageOrder = new HashMap<>();
+    private final Map<String, Long> userUsageOrder = new HashMap<>();
+    private long usageClock = 0L;
 
     // markdown快照
     private final Map<String, String> systemPromptSnapshot = new HashMap<>();
@@ -102,6 +106,8 @@ public class MemoryManager {
             //读到内存，读完记忆去重
             memoryEntries = readFile(memoryFile);
             userEntries = readFile(userFile);
+            initializeRecencyFromOrder(memoryEntries, memoryUsageOrder);
+            initializeRecencyFromOrder(userEntries, userUsageOrder);
 
             //将记忆转成markdown快照
             systemPromptSnapshot.put("memory", renderBlock("memory", memoryEntries));
@@ -268,8 +274,10 @@ public class MemoryManager {
         try {
             List<String> entries = "user".equals(category)?userEntries:memoryEntries;
             Path filePath = "user".equals(category)?userFile:memoryFile;
+            Map<String, Long> usageOrder = getUsageOrder(category);
             boolean b = entries.removeIf(entry -> entry.contains(content));
             if (b){
+                usageOrder.keySet().removeIf(key -> key.contains(content));
                 writeFile(filePath,entries);//同步到磁盘
                 // 更新 Markdown 快照
                 systemPromptSnapshot.put(category, renderBlock(category, entries));
@@ -302,6 +310,7 @@ public class MemoryManager {
         try {
             List<String> entries = "user".equals(category) ? userEntries : memoryEntries;
             Path filePath = "user".equals(category) ? userFile : memoryFile;
+            Map<String, Long> usageOrder = getUsageOrder(category);
 //            //从头到位遍历
 //            boolean replaced = false;
 //            for (int i = 0; i < entries.size(); i++) {
@@ -319,7 +328,10 @@ public class MemoryManager {
             // 找到就替换并返回，不继续遍历
             for (int i = 0; i < entries.size(); i++) {
                 if (entries.get(i).contains(oldContent)) {
+                    String oldEntry = entries.get(i);
                     entries.set(i, newContent);
+                    usageOrder.remove(oldEntry);
+                    touchEntry(usageOrder, newContent);
                     writeFile(filePath, entries);
                     // 更新 Markdown 快照
                     systemPromptSnapshot.put(category, renderBlock(category, entries));
@@ -393,15 +405,21 @@ public class MemoryManager {
         try {
             List<String> entries = "user".equals(category) ? userEntries : memoryEntries;
             Path file = "user".equals(category) ? userFile : memoryFile;
+            Map<String, Long> usageOrder = getUsageOrder(category);
 
             // 删除相似的记忆项
-            entries.removeIf(e -> isSimilar(e, content));
+            List<String> removedSimilar = entries.stream()
+                    .filter(e -> isSimilar(e, content))
+                    .toList();
+            entries.removeAll(removedSimilar);
+            removedSimilar.forEach(usageOrder::remove);
 
             // 添加新的记忆项
             entries.add(content);
+            touchEntry(usageOrder, content);
 
             // 确保不超出字符限制
-            List<String> pruned = pruneEntries(entries, charLimit);
+            List<String> pruned = pruneEntries(entries, usageOrder, charLimit);
 
             if ("user".equals(category)) {
                 userEntries = pruned;
@@ -427,24 +445,51 @@ public class MemoryManager {
 
     /**
      * 根据<b>总字符数</b>限制裁剪记忆条目列表
-     * <p>按顺序删除最旧的条目(entries里的first)，直到总字符数不超过限制</p>
+     * <p>按 LRU 删除最近最少使用的条目，直到总字符数不超过限制</p>
      *
      * @param entries
+     * @param usageOrder 条目最近使用序（值越小越旧）
      * @param charLimit
      * @return 裁剪后的记忆条目列表
      */
-    private List<String> pruneEntries(List<String> entries, int charLimit) {
+    private List<String> pruneEntries(List<String> entries, Map<String, Long> usageOrder, int charLimit) {
         int sumChars = entries.stream().mapToInt(String::length).sum();
         if (sumChars <= charLimit) {
             return entries;
         }else {
-            // 超过限制，按顺序删除最旧的条目(first)，直到总字符数不超过限制
+            // 超过限制，按 LRU 删除最旧访问项，直到总字符数不超过限制
             List<String> pruned = new ArrayList<>(entries);
             while (sumChars > charLimit && !pruned.isEmpty()) {
-                String removed = pruned.removeFirst();
+                int lruIndex = 0;
+                long minUsage = Long.MAX_VALUE;
+                for (int i = 0; i < pruned.size(); i++) {
+                    String candidate = pruned.get(i);
+                    long usage = usageOrder.getOrDefault(candidate, Long.MIN_VALUE);
+                    if (usage < minUsage) {
+                        minUsage = usage;
+                        lruIndex = i;
+                    }
+                }
+                String removed = pruned.remove(lruIndex);
+                usageOrder.remove(removed);
                 sumChars -= removed.length();
             }
             return pruned;
+        }
+    }
+
+    private Map<String, Long> getUsageOrder(String category) {
+        return "user".equals(category) ? userUsageOrder : memoryUsageOrder;
+    }
+
+    private void touchEntry(Map<String, Long> usageOrder, String entry) {
+        usageOrder.put(entry, ++usageClock);
+    }
+
+    private void initializeRecencyFromOrder(List<String> entries, Map<String, Long> usageOrder) {
+        usageOrder.clear();
+        for (String entry : entries) {
+            touchEntry(usageOrder, entry);
         }
     }
 
