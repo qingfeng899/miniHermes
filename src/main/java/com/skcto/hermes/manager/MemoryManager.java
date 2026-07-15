@@ -222,17 +222,20 @@ public class MemoryManager {
      * @return 大小限制性截取的结果
      */
     public List<String> searchByQuery(String query, int limit) {
-        List<String> result = new ArrayList<>();
-        lock.readLock().lock();
+        lock.writeLock().lock();
         try {
-            result.addAll(searchEntries(query,memoryEntries));
-            result.addAll(searchEntries(query,userEntries));
+            List<String> memoryHits = searchEntries(query, memoryEntries);
+            List<String> userHits = searchEntries(query, userEntries);
+            // 命中的条目刷新 LRU，搜索本身是"正在使用"的信号
+            memoryHits.forEach(e -> touchEntry(memoryUsageOrder, e));
+            userHits.forEach(e -> touchEntry(userUsageOrder, e));
 
-            return result.stream()
-                    .limit(limit)
-                    .toList();
+            List<String> all = new ArrayList<>();
+            all.addAll(memoryHits);
+            all.addAll(userHits);
+            return all.stream().limit(limit).toList();
         } finally {
-            lock.readLock().unlock();
+            lock.writeLock().unlock();
         }
 
     }
@@ -278,6 +281,7 @@ public class MemoryManager {
             boolean b = entries.removeIf(entry -> entry.contains(content));
             if (b){
                 usageOrder.keySet().removeIf(key -> key.contains(content));
+                sortByUsageOrder(entries, usageOrder);
                 writeFile(filePath,entries);//同步到磁盘
                 // 更新 Markdown 快照
                 systemPromptSnapshot.put(category, renderBlock(category, entries));
@@ -332,6 +336,7 @@ public class MemoryManager {
                     entries.set(i, newContent);
                     usageOrder.remove(oldEntry);
                     touchEntry(usageOrder, newContent);
+                    sortByUsageOrder(entries, usageOrder);
                     writeFile(filePath, entries);
                     // 更新 Markdown 快照
                     systemPromptSnapshot.put(category, renderBlock(category, entries));
@@ -427,7 +432,8 @@ public class MemoryManager {
                 memoryEntries = pruned;
             }
 
-            // 持久化到硬盘
+            // 按 LRU 顺序排序后持久化，保证重启后淘汰顺序延续
+            sortByUsageOrder(pruned, usageOrder);
             writeFile(file, pruned);
 
             // 更新 Markdown 快照
@@ -491,6 +497,11 @@ public class MemoryManager {
         for (String entry : entries) {
             touchEntry(usageOrder, entry);
         }
+    }
+
+    private void sortByUsageOrder(List<String> entries, Map<String, Long> usageOrder) {
+        entries.sort(Comparator.comparingLong(
+                e -> usageOrder.getOrDefault(e, Long.MIN_VALUE)));
     }
 
     /**

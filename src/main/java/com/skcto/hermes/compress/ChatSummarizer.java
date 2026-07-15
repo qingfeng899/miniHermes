@@ -54,8 +54,8 @@ public class ChatSummarizer {
         //过滤低信息量消息
         List<ModelMessage> filtered = filterLowInfo(messages);
 
-        // 合并连续同人消息
-        List<ModelMessage> merged = mergeContinuous(filtered);
+//        // 合并连续同人消息
+//        List<ModelMessage> merged = mergeContinuous(filtered);
 
         // 生成压缩摘要行（保留重要+去重相似）
         List<String> compressedLines = buildCompressedLines(filtered);
@@ -324,7 +324,7 @@ public class ChatSummarizer {
      * @return
      */
     private double jaccardSimilarity(String a, String b) {
-        Set<Character> setA = new HashSet<>();
+        Set<Character> setA = new  HashSet<>();
         for (char c : a.toCharArray()) setA.add(c);
         Set<Character> setB = new HashSet<>();
         for (char c : b.toCharArray()) setB.add(c);

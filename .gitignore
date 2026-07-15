@@ -39,4 +39,4 @@ build/
 .DS_Store
 /config.yaml
 /.skhermes/
-/.skhermes/docs/
+/docs/
