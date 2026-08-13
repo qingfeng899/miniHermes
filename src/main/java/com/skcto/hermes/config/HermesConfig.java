@@ -69,19 +69,18 @@ public class HermesConfig {
      * 加载配置文件，不存在则创建默认配置
      */
     public static HermesConfig load() throws IOException {
-        Path configPath = getConfigPath();
+        return load(getConfigPath());
+    }
 
+    /** Load configuration from an explicit path, primarily for embedded use and tests. */
+    public static HermesConfig load(Path configPath) throws IOException {
         HermesConfig cfg = new HermesConfig(configPath);
-
         if (Files.exists(configPath)) {
-            //存在则读取
             cfg.config = yamlMapper.readValue(configPath.toFile(), Map.class);
         } else {
-            //不存在则创建默认配置并保存
             cfg.config = createDefaultConfig();
             cfg.save();
         }
-
         return cfg;
     }
 
@@ -96,6 +95,8 @@ public class HermesConfig {
         model.put("model", "LongCat-2.0-Preview");
         model.put("base_url", "https://api.longcat.chat/openai");
         model.put("api_key", "");
+        model.put("context_window", 32768);
+        model.put("max_output_tokens", 4096);
         cfg.put("model", model);
 
         //配置智能体
@@ -142,8 +143,40 @@ public class HermesConfig {
         return getFromYml("agent.max_turns", Constants.DEFAULT_MAX_ITERATIONS);
     }
 
-    public int getMaxTokens(){
-        return  getFromYml("model.max_tokens", 400);
+    /** @deprecated use {@link #getMaxOutputTokens()} */
+    @Deprecated
+    public int getMaxTokens() {
+        return getMaxOutputTokens();
+    }
+
+    public int getContextWindow() {
+        return getPositiveInt("model.context_window", 32768);
+    }
+
+    public int getMaxOutputTokens() {
+        Object explicit = getValue("model.max_output_tokens");
+        if (explicit instanceof Number number && number.intValue() > 0) {
+            return number.intValue();
+        }
+        return getPositiveInt("model.max_tokens", 4096);
+    }
+
+    public double getContextTriggerRatio() {
+        return getRatio("context.trigger_ratio", 0.75);
+    }
+
+    public double getContextTargetRatio() {
+        double trigger = getContextTriggerRatio();
+        double target = getRatio("context.target_ratio", 0.55);
+        return target < trigger ? target : Math.min(0.55, trigger * 0.75);
+    }
+
+    public int getRecentTurns() {
+        return getPositiveInt("context.recent_turns", 6);
+    }
+
+    public int getContextSafetyTokens() {
+        return getPositiveInt("context.safety_tokens", 1024);
     }
 
     public String getFeiShuAppId() {
@@ -195,6 +228,38 @@ public class HermesConfig {
     /**
      * 获取原始配置 Map（用于高级场景）
      */
+    private Object getValue(String path) {
+        String[] parts = path.split("\\.");
+        Map<String, Object> current = config;
+        for (int i = 0; i < parts.length - 1; i++) {
+            Object next = current.get(parts[i]);
+            if (!(next instanceof Map<?, ?> nextMap)) {
+                return null;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> typed = (Map<String, Object>) nextMap;
+            current = typed;
+        }
+        return current.get(parts[parts.length - 1]);
+    }
+
+    private int getPositiveInt(String path, int defaultValue) {
+        Object value = getValue(path);
+        return value instanceof Number number && number.intValue() > 0
+                ? number.intValue() : defaultValue;
+    }
+
+    private double getRatio(String path, double defaultValue) {
+        Object value = getValue(path);
+        if (value instanceof Number number) {
+            double ratio = number.doubleValue();
+            if (ratio > 0.0 && ratio < 1.0) {
+                return ratio;
+            }
+        }
+        return defaultValue;
+    }
+
     public Map<String, Object> getRawConfig() {
         return new HashMap<>(config);
     }

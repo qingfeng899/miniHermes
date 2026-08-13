@@ -46,7 +46,11 @@ public class KnowledgeExtractor {
             "note",
             "memory",
             "remember",
-            "project"
+            "project",
+            "重要",
+            "环境",
+            "偏好",
+            "注意"
     );
 
     /** 负责把洞察写入记忆层，具体实现见 {@link MemoryManager#addMemory(String)}。 */

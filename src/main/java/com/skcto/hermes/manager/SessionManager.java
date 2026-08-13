@@ -1,6 +1,5 @@
 package com.skcto.hermes.manager;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.skcto.hermes.bean.Session;
@@ -8,22 +7,25 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+/** Loads and atomically saves local conversation sessions. */
 public class SessionManager {
     private static final Logger logger = LoggerFactory.getLogger(SessionManager.class);
     private static final ObjectMapper mapper = new ObjectMapper();
 
     private final Path sessionsDir;
-    private final Map<String, Session> activeSessions;
+    private final Path legacySessionsDir;
+    private final Map<String, Session> activeSessions = new ConcurrentHashMap<>();
 
     public SessionManager(Path dataDir) {
         this.sessionsDir = dataDir.resolve("memory").resolve("sessions");
-        this.activeSessions = new ConcurrentHashMap<>();
-
+        this.legacySessionsDir = dataDir.resolve("memory").resolve("memory").resolve("sessions");
         try {
             Files.createDirectories(sessionsDir);
         } catch (IOException e) {
@@ -31,28 +33,8 @@ public class SessionManager {
         }
     }
 
-    /**
-     * 获取或创建会话。
-     * <p>同时放入{@link #activeSessions}缓存中</p>
-     *
-     * <pre>
-     * 请求会话 (getSession)
-     *     ↓
-     * 检查内存缓存 (activeSessions)
-     *     ↓
-     * 存在 → 直接返回
-     *     ↓
-     * 不存在 → 尝试从磁盘加载
-     *     ↓
-     * 文件存在 → 解析 JSON → 返回 Session
-     *     ↓
-     * 文件不存在 → 创建新 Session → 返回
-     * </pre>
-     *
-     * @param sessionId 会话唯一标识
-     */
-    public  Session getSession(String sessionId) {
-        return activeSessions.computeIfAbsent(sessionId,id ->{
+    public Session getSession(String sessionId) {
+        return activeSessions.computeIfAbsent(sessionId, id -> {
             try {
                 return loadSession(id);
             } catch (IOException e) {
@@ -62,45 +44,62 @@ public class SessionManager {
         });
     }
 
-    /**
-     * 从磁盘中加载Session
-     *
-     * @param sessionId
-     * @return
-     * @throws IOException
-     */
     private Session loadSession(String sessionId) throws IOException {
-        Path sessionFile = sessionsDir.resolve(sessionId + ".json");
-        if (Files.exists(sessionFile)) {
-
-            // 本地文件读取json数据，然后掉用实体类里的自带的fromJson方法转成对象
-            ObjectNode json = (ObjectNode)mapper.readTree(sessionFile.toFile());
+        Path sessionFile = sessionPath(sessionId);
+        if (!Files.isRegularFile(sessionFile)) {
+            Path legacyFile = legacySessionsDir.resolve(safeSessionId(sessionId) + ".json");
+            if (Files.isRegularFile(legacyFile)) {
+                sessionFile = legacyFile;
+            }
+        }
+        if (Files.isRegularFile(sessionFile)) {
+            ObjectNode json = (ObjectNode) mapper.readTree(sessionFile.toFile());
             return Session.fromJson(sessionId, json);
-
-            /**
-             *  调用jackson提供的读取+自动反序列化方法
-             *  但是不行，因为构造器要传入外部参数sessionId
-             *  return mapper.readValue(sessionFile.toFile(), Session.class);
-             *  注意：不要为了方便 Jackson 反序列化，就随便给业务类加一个无参构造器。
-             *  如果业务上要求 id 必须在对象创建时指定，加无参构造会破坏类的封装性，可能产生非法对象，得不偿失。
-             */
-
         }
         return new Session(sessionId);
     }
 
-    /**
-     * 保存session到磁盘
-     * <p>以json格式<b>完全覆盖写入</b></p>
-     * @param session
-     */
-    public void saveSession(Session session) {
-        Path sessionFile = sessionsDir.resolve(session.id + ".json");
+    public boolean saveSession(Session session) {
+        Path sessionFile = sessionPath(session.id);
+        Path tempFile = null;
         try {
-            mapper.writeValue(sessionFile.toFile(), session.toJson());
+            Files.createDirectories(sessionsDir);
+            tempFile = Files.createTempFile(sessionsDir, safeSessionId(session.id) + "-", ".tmp");
+            mapper.writerWithDefaultPrettyPrinter().writeValue(tempFile.toFile(), session.toJson());
+            replaceSessionFile(tempFile, sessionFile);
+            return true;
         } catch (IOException e) {
-            logger.error("Failed to save session: {}", e.getMessage());
+            logger.error("Failed to save session {}: {}", session.id, e.getMessage());
+            if (tempFile != null) {
+                try {
+                    Files.deleteIfExists(tempFile);
+                } catch (IOException cleanupError) {
+                    logger.debug("Failed to clean temporary session file: {}", cleanupError.getMessage());
+                }
+            }
+            return false;
         }
     }
 
+    protected void replaceSessionFile(Path tempFile, Path sessionFile) throws IOException {
+        try {
+            Files.move(tempFile, sessionFile,
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tempFile, sessionFile, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    Path getSessionsDir() {
+        return sessionsDir;
+    }
+
+    private Path sessionPath(String sessionId) {
+        return sessionsDir.resolve(safeSessionId(sessionId) + ".json");
+    }
+
+    private String safeSessionId(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) return "session";
+        return sessionId.replaceAll("[^a-zA-Z0-9._-]", "_");
+    }
 }

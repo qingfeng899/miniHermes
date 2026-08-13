@@ -88,7 +88,7 @@ public class ModelClient {
         }
         requestBody.put("stream", stream);
         requestBody.put("temperature", 0.7);
-        requestBody.put("max_tokens", 4096);
+        requestBody.put("max_tokens", config.getMaxOutputTokens());
 
         // 将 JSON 对象序列化为字符串，封装为 OkHttp RequestBody
         RequestBody body = RequestBody.create(

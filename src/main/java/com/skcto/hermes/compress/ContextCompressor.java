@@ -1,193 +1,102 @@
 package com.skcto.hermes.compress;
 
 import com.skcto.hermes.bean.ModelMessage;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * <h2>旧版列表压缩器</h2>
+ *
+ * <p>保留该类仅用于兼容历史调用。它通过本地 {@link ChatSummarizer} 摘录旧消息，
+ * 再保留最近窗口；当前 {@link com.skcto.hermes.agent.Agent} 已改用 {@link ContextManager}，
+ * 不再通过压缩结果覆盖权威 transcript。</p>
+ *
+ * <p><b>新代码禁止依赖该类。</b>后续确认无外部调用后，可与 {@link ChatSummarizer} 一起删除。</p>
+ *
+ * @deprecated 使用 {@link ContextManager} 装配非破坏性模型请求上下文
+ */
+@Deprecated(since = "1.0", forRemoval = false)
 public class ContextCompressor {
-    private static final Logger logger = LoggerFactory.getLogger(ContextCompressor.class);
-
-    // Token 估算：每个 token 约 4 个字符（粗略估算）
-    private static final double CHARS_PER_TOKEN = 4.0;
-
-    private final int maxTokens;
-    /**目标 token 阈值: 80% {@link #maxTokens}*/
     private final int targetTokens;
+    private final TokenEstimator estimator = new CharacterTokenEstimator();
+    private final ChatSummarizer summarizer = new ChatSummarizer();
 
-    private final ChatSummarizer summarizer;
-
+    /**
+     * @param maxTokens 旧版最大 token 参数，仅用于计算 80% 目标值
+     * @deprecated 使用 {@link ContextManager#ContextManager(com.skcto.hermes.config.HermesConfig, CheckpointSummarizer)}
+     */
+    @Deprecated(since = "1.0", forRemoval = false)
     public ContextCompressor(int maxTokens) {
-        this.maxTokens = maxTokens;
-        this.targetTokens = (int) (maxTokens * 0.8); // 目标的 80% 最大值
-        this.summarizer = new ChatSummarizer();
+        this.targetTokens = Math.max(1, (int) (maxTokens * 0.8));
     }
 
     /**
-     * 获取目标 token 阈值（最大值的 80%）
+     * @return 旧版压缩目标 token 数
+     * @deprecated 仅为历史调用兼容
      */
+    @Deprecated(since = "1.0", forRemoval = false)
     public int getTargetTokens() {
         return targetTokens;
     }
 
-
     /**
-     * 机械式压缩
-     * <p>
+     * 对历史列表执行非破坏性的旧版压缩。
      *
-     * </p>
-     * @param history
-     * @return
+     * <p><b>Legacy 核心方法：</b>返回消息副本，不修改传入列表及其中的消息。</p>
+     *
+     * @param history 历史消息
+     * @return system 消息、旧消息摘要和最近消息组成的新列表
+     * @deprecated 使用 {@link ContextManager#assemble(List, String, List)}
      */
+    @Deprecated(since = "1.0", forRemoval = false)
     public List<ModelMessage> compress(List<ModelMessage> history) {
-        //查看历史对话是否达到目标 token 阈值
-        int estimatedTokens = estimateTokens(history);
-        if (estimatedTokens <= targetTokens) {
-            //如果已满足目标，则返回原始对话
-            return history;
-        }
-
-        //执行压缩逻辑
-        //压缩：系统消息和最近消息，总结中间部分
-        List<ModelMessage> compressed = new ArrayList<>();
-
-        List<ModelMessage> systemMessages = new ArrayList<>();
-        List<ModelMessage> otherMessages = new ArrayList<>();
-        //处理系统和其他消息
+        if (estimateTokens(history) <= targetTokens) return copy(history);
+        List<ModelMessage> systems = new ArrayList<>();
+        List<ModelMessage> others = new ArrayList<>();
         for (ModelMessage message : history) {
-            if ("system".equalsIgnoreCase(message.getRole())) {
-                systemMessages.add(message);
-            } else {
-                otherMessages.add(message);
-            }
+            if ("system".equalsIgnoreCase(message.getRole())) systems.add(message.copy());
+            else others.add(message.copy());
         }
-
-        //系统消息保持不变
-        compressed.addAll(systemMessages);
-
-        //估算系统消息，超出阈值便不压缩
-        int systemTokens = estimateTokens(systemMessages);
-        int availableTokens = targetTokens - systemTokens;
-        if (availableTokens <= 0) {
-            logger.warn("系统提示词{}超出tokens限制: {}，保留系统消息", systemTokens, targetTokens);
-            return compressed;
+        int available = Math.max(1, targetTokens - estimateTokens(systems));
+        List<ModelMessage> recent = extractRecentMessages(others, Math.max(1, available / 2));
+        int olderCount = others.size() - recent.size();
+        List<ModelMessage> result = new ArrayList<>(systems);
+        if (olderCount > 0) {
+            result.add(ModelMessage.system("<legacy_conversation_summary>\n"
+                    + summarizer.summarize(others.subList(0, olderCount))
+                    + "\n</legacy_conversation_summary>"));
         }
-
-        List<ModelMessage> recentMessages = extractRecentMessages(otherMessages, availableTokens);
-        //压缩剩余消息
-        List<ModelMessage> olderMessages = otherMessages.subList(0, otherMessages.size() - recentMessages.size());
-        if (!olderMessages.isEmpty()) {
-            //机械式压缩
-            String summary = summarizer.summarize(olderMessages);
-            compressed.add( ModelMessage.assistant("早期对话摘要" + summary));
-
-        }
-
-
-//        // 滑动窗口内的最近消息原样保留
-//        compressed.addAll(recentMessages);
-
-        // 兜底：确保至少有一条 user 消息，否则模型不知道要干嘛
-
-        ModelMessage userQuestion = null;
-        for (int i = recentMessages.size() - 1; i >= 0; i--) {
-            if ("user".equalsIgnoreCase(recentMessages.get(i).getRole())) {
-                userQuestion = recentMessages.get(i);
-                break;
-            }
-        }
-        if(userQuestion!=null){
-            compressed.add(userQuestion);
-        }else {
-            logger.error("user还是没加上！！！！");
-        }
-
-//        boolean hasUser = recentMessages.stream()
-//                .anyMatch(m -> "user".equalsIgnoreCase(m.getRole()));
-//        if (!hasUser) {
-//            for (int i = otherMessages.size() - 1; i >= 0; i--) {
-//                if ("user".equalsIgnoreCase(otherMessages.get(i).getRole())) {
-//                    compressed.add(otherMessages.get(i));
-//                    break;
-//                }
-//            }
-//        }
-
-        return compressed;
+        result.addAll(copy(recent));
+        return result;
     }
 
     /**
-     * 粗略估算token，不能用于计费（不准确）
+     * @param messages 待估算消息
+     * @return 旧版字符估算 token 数
+     * @deprecated 使用注入到 {@link ContextManager} 的 {@link TokenEstimator}
      */
-    public int estimateTokens(List<ModelMessage> systemMessages) {
-
-        int totalChars = 0;
-
-        for (ModelMessage msg : systemMessages) {
-            // 角色
-            if (msg.getRole() != null) {
-                totalChars += msg.getRole().length();
-            }
-
-            //内容
-            if (msg.getContent() != null) {
-                totalChars += msg.getContent().length();
-            }
-
-            //工具调用（assistant 消息携带的 tool_calls）
-            if (msg.getToolCalls() != null) {
-                for (var toolCall : msg.getToolCalls()) {
-                    if (toolCall.getFunction() != null) {
-                        if (toolCall.getFunction().getName() != null) {
-                            totalChars += toolCall.getFunction().getName().length();
-                        }
-                        if (toolCall.getFunction().getArguments() != null) {
-                            totalChars += toolCall.getFunction().getArguments().length();
-                        }
-                    }
-                }
-            }
-
-            //工具结果（tool 消息携带的 tool_call_id）
-            if (msg.getToolCallId() != null) {
-                totalChars += msg.getToolCallId().length();
-            }
-
-            totalChars += 10;//处理额外的token开销  json数据中的{}[],:
-        }
-
-        return (int) (totalChars / CHARS_PER_TOKEN);
+    @Deprecated(since = "1.0", forRemoval = false)
+    public int estimateTokens(List<ModelMessage> messages) {
+        return estimator.estimateMessages(messages);
     }
 
-    /**
-     * 提取最近的消息
-     * <p>基于<b>滑动窗口</b>实现</p>
-     * @param otherMessages 待处理的消息列表
-     * @param tokenBudget 预算
-     * @return 符合预算的最近的消息
-     */
-    private List<ModelMessage> extractRecentMessages(List<ModelMessage> otherMessages, int tokenBudget) {
+    private List<ModelMessage> extractRecentMessages(List<ModelMessage> messages, int budget) {
         List<ModelMessage> recent = new ArrayList<>();
-
         int tokens = 0;
-        //遍历从后往前
-        for (int i = otherMessages.size() - 1; i >= 0; i--) {
-            ModelMessage msg = otherMessages.get(i);
-            //估算token
-            int msgTokens = estimateTokens(List.of(msg));
-
-            if (tokens + msgTokens > tokenBudget) {
-                //超出限制
-                break;
-            }
-
-            recent.add(0, msg);//添加到前面
-            tokens += msgTokens;
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            ModelMessage message = messages.get(i);
+            int next = estimator.estimateMessages(List.of(message));
+            if (!recent.isEmpty() && tokens + next > budget) break;
+            recent.add(0, message.copy());
+            tokens += next;
         }
-
         return recent;
     }
 
+    private List<ModelMessage> copy(List<ModelMessage> messages) {
+        List<ModelMessage> result = new ArrayList<>();
+        for (ModelMessage message : messages) result.add(message.copy());
+        return result;
+    }
 }

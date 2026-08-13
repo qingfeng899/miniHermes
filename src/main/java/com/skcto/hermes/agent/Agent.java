@@ -4,8 +4,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.skcto.hermes.bean.*;
 import com.skcto.hermes.collector.TrajectoryCollector;
-import com.skcto.hermes.compress.CompressionService;
-import com.skcto.hermes.compress.ContextCompressor;
+import com.skcto.hermes.compress.ContextAssemblyResult;
+import com.skcto.hermes.compress.ContextManager;
+import com.skcto.hermes.compress.ContextWindowExceededException;
 import com.skcto.hermes.config.HermesConfig;
 import com.skcto.hermes.constant.Constants;
 import com.skcto.hermes.extract.KnowledgeExtractor;
@@ -88,12 +89,10 @@ public class Agent {
 
     private TrajectoryCollector trajectoryCollector;
     private KnowledgeExtractor knowledgeExtractor;
-    private final SessionManager sessionManager = new SessionManager(Constants.getHermesHome().resolve("memory"));
+    private final SessionManager sessionManager = new SessionManager(Constants.getHermesHome());
 
-    // Context compression
-    private ContextCompressor contextCompressor;
-    private CompressionService compressionService;
-    private static final int COMPRESSION_THRESHOLD = 4000;
+    // Non-destructive context management
+    private final ContextManager contextManager;
 
     /** 当前平台标识，影响 system prompt 中的平台提示 */
     private String platform = "cli";
@@ -110,8 +109,7 @@ public class Agent {
         this.toolDefinitions = buildToolsDefinition();
         this.maxToolRounds = config.getMaxTurns();
 
-        this.contextCompressor = new ContextCompressor(config.getMaxTokens());
-        this.compressionService = new CompressionService(config);
+        this.contextManager = new ContextManager(config);
 
         this.sessionId = "cli"
                 + Long.toString(System.currentTimeMillis(), 36)
@@ -232,13 +230,15 @@ public class Agent {
         while (round < maxToolRounds) {
             round++;
             try {
-                applyContextCompression();
-                ChatCompletionResponse response = modelClient.chatCompletion(conversationHistory, toolDefinitions, false);
+                ContextAssemblyResult context = contextManager.assemble(
+                        conversationHistory, buildSystemPrompt(), toolDefinitions);
+                ChatCompletionResponse response = modelClient.chatCompletion(context.messages(), toolDefinitions, false);
 
                 ModelMessage assistentMessage = response.getMessage();
                 if (assistentMessage == null) {
                     break;
                 }
+                assistentMessage.ensureMetadata();
                 conversationHistory.add(assistentMessage);
                 if (response.hasToolCalls()) {
                     List<ToolCall> toolCalls = assistentMessage.getToolCalls();
@@ -251,6 +251,10 @@ public class Agent {
                     return assistentMessage.getContent();
                 }
 
+            } catch (ContextWindowExceededException e) {
+                logger.warn("Context exceeds model budget: {}", e.getMessage());
+                persistSession();
+                return "Unable to continue because the model context budget was exceeded: " + e.getMessage();
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }
@@ -299,13 +303,8 @@ public class Agent {
     private void persistSession(){
         Session session = sessionManager.getSession(sessionId);
 
-        //写入前先清空session，防止重复
-        session.messages.clear();
-        for (ModelMessage modelMessage : conversationHistory) {
-            if (modelMessage.getRole()!=null && modelMessage.getContent()!=null) {
-                session.addMessage(modelMessage.getRole(),modelMessage.getContent());
-            }
-        }
+        session.replaceTranscript(conversationHistory);
+        session.setCheckpoint(contextManager.getCheckpoint());
         sessionManager.saveSession(session);
 
     }
@@ -475,96 +474,4 @@ public class Agent {
         return sb.toString();
     }
 
-    /**
-     * 压缩上下文方法（第一层）
-     * <p>自动判断是否需要压缩</p>
-     * <p>上游{@link #processUserMessage(String)}调用</p>
-     *
-     */
-    private void applyContextCompression(){
-        //估算token
-        int estimatedTokens = contextCompressor.estimateTokens(conversationHistory);
-
-        // Level 1: 检查是否需要本地压缩
-        if (estimatedTokens > contextCompressor.getTargetTokens()){
-            logger.info("第一层压缩……");
-            List<ModelMessage> compressed = contextCompressor.compress(conversationHistory);
-
-            if (compressed.isEmpty()) {
-                logger.error("第一层压缩返回空列表，保留原始历史");
-                return;
-            }
-
-            // 应用压缩后的内容
-            conversationHistory.clear();
-            conversationHistory.addAll(compressed);
-
-            //估算压缩后的tokens
-            int compressedTokens = contextCompressor.estimateTokens(compressed);
-            logger.debug("压缩后的tokens: {},达到level2需要400", compressedTokens);
-
-            //判断是否需要Level 2:压缩
-            if(compressedTokens > COMPRESSION_THRESHOLD){
-                applyLLMBasedCompression();
-            }
-        }
-    }
-
-    /**
-     * 压缩上下文方法（第二层）
-     */
-    private void applyLLMBasedCompression() {
-        logger.info("第二层压缩……");
-
-        try {
-            // 保存系统消息
-            List<ModelMessage> systemMessages = new ArrayList<>();
-            for (ModelMessage msg : conversationHistory) {
-                if ("system".equals(msg.getRole())) {
-                    systemMessages.add(msg);
-                }
-            }
-
-            // 格式化聊天数据
-            StringBuilder conversationText = new StringBuilder();
-            for (ModelMessage msg : conversationHistory) {
-                if (msg.getRole() != null && msg.getContent() != null) {
-                    conversationText.append(msg.getRole()).append(": ")
-                            .append(msg.getContent()).append("\n\n");
-                }
-            }
-
-
-            String compressedText = compressionService.compress(conversationText.toString());
-
-
-            ModelMessage userQuestion = null;
-            for (int i = conversationHistory.size() - 1; i >= 0; i--) {
-                if ("user".equalsIgnoreCase(conversationHistory.get(i).getRole())) {
-                    userQuestion = conversationHistory.get(i);
-                    break;
-                }
-            }
-
-            // 应用压缩后的数据
-            conversationHistory.clear();
-            conversationHistory.addAll(systemMessages);
-            // 添加压缩总结
-            conversationHistory.add(ModelMessage.assistant(
-                    "[Compressed Conversation History]\n" + compressedText));
-
-            //兜底用户消息
-            boolean hasUser = conversationHistory.stream()
-                    .anyMatch(m -> "user".equalsIgnoreCase(m.getRole()));
-            if (!hasUser) {
-                conversationHistory.add(userQuestion);
-            }
-
-            int finalTokens = contextCompressor.estimateTokens(conversationHistory);
-        } catch (Exception e) {
-            logger.error("LLM压缩失败", e);
-            throw new RuntimeException(e);
-        }
-
-    }
 }
