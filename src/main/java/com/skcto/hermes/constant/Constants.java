@@ -31,7 +31,8 @@ public final class Constants {
 
     public static final String MEMORY_GUIDANCE =
             """
-                    你拥有跨会话持久记忆功能。请使用记忆工具保存长期有效信息：用户偏好、环境详情、工具特性、固定规则。记忆内容会在每一轮对话中自动载入，因此内容需精简凝练，只留存后续仍会用到的有效信息。""";
+                    你拥有跨会话持久记忆功能。请使用记忆工具保存长期有效信息：用户偏好、环境详情、工具特性、固定规则。记忆内容会在每一轮对话中自动载入，因此内容需精简凝练，只留存后续仍会用到的有效信息。
+                    记忆达到容量上限时不会自动淘汰旧条目。若 memory_save 返回 CAPACITY_EXCEEDED，请根据 currentEntries 使用 memory_replace 合并重复或相关内容，或使用 memory_delete 删除已经失效的内容，然后再重试保存。不得把失败的保存当作已经生效。""";
 
     // =========================================================================
     // Tool Use Enforcement - CRITICAL for proper tool usage
@@ -133,13 +134,22 @@ public final class Constants {
     );
 
     /**
-     * Get the Hermes home directory.
+     * 获取 Hermes 数据目录。
+     *
+     * <p>配置 {@code HERMES_HOME} 时将其作为基础目录；否则数据保存在 JVM 工作目录下，
+     * 在 IDEA 和 Maven 中通常就是当前项目目录。</p>
      */
     public static Path getHermesHome() {
-        String envHome = System.getenv("HERMES_HOME");
-        if (envHome != null && !envHome.isEmpty()) {
-            return Paths.get(envHome, DEFAULT_HERMES_HOME);
+        return resolveHermesHome(System.getenv("HERMES_HOME"), System.getProperty("user.dir"));
+    }
+
+    static Path resolveHermesHome(String configuredHome, String workingDirectory) {
+        String baseDirectory = configuredHome == null || configuredHome.isBlank()
+                ? workingDirectory
+                : configuredHome;
+        if (baseDirectory == null || baseDirectory.isBlank()) {
+            baseDirectory = ".";
         }
-        return Paths.get(System.getProperty("user.home"), DEFAULT_HERMES_HOME);
+        return Paths.get(baseDirectory).resolve(DEFAULT_HERMES_HOME).toAbsolutePath().normalize();
     }
 }

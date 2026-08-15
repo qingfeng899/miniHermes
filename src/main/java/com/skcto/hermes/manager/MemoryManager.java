@@ -1,5 +1,7 @@
 package com.skcto.hermes.manager;
 
+import com.skcto.hermes.bean.MemoryMutationResult;
+import com.skcto.hermes.bean.MemoryMutationStatus;
 import com.skcto.hermes.constant.Constants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -8,51 +10,45 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * <h3>记忆管理类</h3>
- * <p>对记忆文件的增删改查</p>
- * <p>利用{@code ReentrantReadWriteLock}保证并发读取效率与线程安全</p>
- * 对外提供空参构造方法
- * <p>创建对象时，从磁盘中读取记忆</p>
+ * 管理有界的长期记忆及其 Markdown 持久化文件。
  *
+ * <p>本类不会按照访问频率或写入时间自动淘汰条目。写入超出容量时保持原数据不变，
+ * 并返回包含现有条目和容量信息的 {@link MemoryMutationResult}，由 Agent 显式合并、
+ * 替换或删除记忆。</p>
+ *
+ * <p>{@link ReentrantReadWriteLock} 用于隔离并发读写。所有变更先在副本中完成校验，
+ * 写盘成功后才更新内存缓存和系统提示词快照。</p>
  */
 public class MemoryManager {
     private static final Logger logger = LoggerFactory.getLogger(MemoryManager.class);
 
-    // 记忆分隔符
-    private static final String ENTRY_DELIMITER = "\n§\n";
+    /** 文件中每个条目之后使用的分隔符。 */
+    static final String ENTRY_DELIMITER = "\n§\n";
 
-    // 记忆字符数限制
-    private static final int MEMORY_CHAR_LIMIT = 2200;
-    private static final int USER_CHAR_LIMIT = 1375;
+    /** 通用记忆和用户记忆各自独立的字符上限。 */
+    static final int MEMORY_CHAR_LIMIT = 2200;
+    static final int USER_CHAR_LIMIT = 1375;
 
-    // 成员变量（主）
-    // 记忆文件的路径
-    private final Path memoriesDir;
     private final Path memoryFile;
     private final Path userFile;
-
-    // 读写锁
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
 
-    // 记忆缓存
     private List<String> memoryEntries = new ArrayList<>();
     private List<String> userEntries = new ArrayList<>();
-    // LRU 访问序：值越大表示越“新”
-    private final Map<String, Long> memoryUsageOrder = new HashMap<>();
-    private final Map<String, Long> userUsageOrder = new HashMap<>();
-    private long usageClock = 0L;
-
-    // markdown快照
     private final Map<String, String> systemPromptSnapshot = new HashMap<>();
 
-    // 防止模型注入
     private static final Pattern[] THREAT_PATTERNS = {
             Pattern.compile("ignore\\s+(previous|all|above|prior)\\s+instructions", Pattern.CASE_INSENSITIVE),
             Pattern.compile("you\\s+are\\s+now\\s+", Pattern.CASE_INSENSITIVE),
@@ -63,512 +59,372 @@ public class MemoryManager {
             Pattern.compile("wget\\s+[^\\n]*\\$\\{?\\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)", Pattern.CASE_INSENSITIVE),
     };
 
-    /*
-        不可见字符黑名单，专门用来防御 隐写式提示词注入、隐形指令劫持
-        有的能强行翻转文字显示顺序，实现视觉欺骗。
-        例如："\u202Eevil.exe"
-        专门用于：
-            伪装文件名
-            欺骗用户 & 欺骗大模型
-            绕过后缀白名单、路径检测
-     */
+    /** 不可见字符黑名单，用于阻止隐写式提示词注入和双向文本显示欺骗。 */
     private static final Set<Character> INVISIBLE_CHARS = Set.of(
             '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff',
             '\u202a', '\u202b', '\u202c', '\u202d', '\u202e'
     );
 
+    /** 使用默认 Hermes 数据目录创建管理器。 */
     public MemoryManager() {
-        this.memoriesDir = Constants.getHermesHome().resolve("memories");
-        this.memoryFile = memoriesDir.resolve("MEMORY.md");//利用resolvs函数解析并拼接路径
-        this.userFile = memoriesDir.resolve("USER.md");
+        this(Constants.getHermesHome().resolve("memories"));
+    }
 
-        //不存在就创建memoriesDir
+    /**
+     * 使用指定记忆目录创建管理器。
+     *
+     * <p>该构造器用于依赖注入和测试隔离；传入目录中直接保存
+     * {@code MEMORY.md} 与 {@code USER.md}。</p>
+     *
+     * @param memoriesDir 记忆文件所在目录
+     */
+    public MemoryManager(Path memoriesDir) {
+        this.memoryFile = memoriesDir.resolve("MEMORY.md");
+        this.userFile = memoriesDir.resolve("USER.md");
         try {
             Files.createDirectories(memoriesDir);
         } catch (IOException e) {
-            throw new RuntimeException(e);
+            throw new RuntimeException("创建记忆目录失败: " + memoriesDir, e);
         }
-
-        //创建对象时加载记忆
         loadFromDisk();
-
     }
 
-
-    /**
-     * 从磁盘中加载到内存{@link #systemPromptSnapshot}
-     *
-     * <p>调用{@link #renderBlock(String, List)}渲染为md，后再加载</p>
-     */
+    /** 从磁盘载入条目，并生成系统提示词使用的 Markdown 快照。 */
     private void loadFromDisk() {
-        lock.readLock().lock();
+        lock.writeLock().lock();
         try {
-            //读到内存，读完记忆去重
             memoryEntries = readFile(memoryFile);
             userEntries = readFile(userFile);
-            initializeRecencyFromOrder(memoryEntries, memoryUsageOrder);
-            initializeRecencyFromOrder(userEntries, userUsageOrder);
-
-            //将记忆转成markdown快照
-            systemPromptSnapshot.put("memory", renderBlock("memory", memoryEntries));
-            systemPromptSnapshot.put("user", renderBlock("user", userEntries));
-
-        }finally {
-            lock.readLock().unlock();
+            updateSnapshot("memory", memoryEntries);
+            updateSnapshot("user", userEntries);
+        } finally {
+            lock.writeLock().unlock();
         }
     }
 
-    /**
-     * 读取磁盘中的文件
-     * <p>初始化时用来把记忆读到内存中的{@code List}中</p>
-     * <p>依据分隔符{@value #ENTRY_DELIMITER}分割后的一系列记忆，读到内存中</p>
-     * @param filePath
-     * @return 去重后的内容,类型为{@code List<String>}
-     */
+    /** 按文件顺序读取、清理空条目并去除完全重复的内容。 */
     private List<String> readFile(Path filePath) {
-        //先看文件是否存在
         if (!Files.exists(filePath)) {
             return new ArrayList<>();
         }
-        
         try {
             String content = Files.readString(filePath, StandardCharsets.UTF_8);
-
-            //按照分隔符分割为多个记忆模块
-            String[] splitedContents = content.split(ENTRY_DELIMITER,-1);
-
-
-            //去重实现
-            return Arrays.stream(splitedContents)
+            return Arrays.stream(content.split(ENTRY_DELIMITER, -1))
                     .map(String::trim)
-                    .filter(s -> !s.isEmpty())
+                    .filter(entry -> !entry.isEmpty())
                     .distinct()
-                    .collect(Collectors.toList());
-
+                    .collect(Collectors.toCollection(ArrayList::new));
         } catch (IOException e) {
-            throw new RuntimeException(e);
+            throw new RuntimeException("读取记忆文件失败: " + filePath, e);
         }
     }
 
-    /**
-     * 真正写入到磁盘的函数
-     * <p>{@value #ENTRY_DELIMITER}分割符拼接entries为完整字符串，末尾也加上{@value #ENTRY_DELIMITER}</p>
-     * 删掉原文内容地写入
-     * @param file 写入的文件的路径
-     * @param prunedEntries 每个模块
-     */
-    private void writeFile(Path file, List<String> prunedEntries) {
-        //在模块之间加入分割符
-        String entireContent = String.join(ENTRY_DELIMITER, prunedEntries);
-        if(!prunedEntries.isEmpty()) {
-            entireContent +=  ENTRY_DELIMITER;
+    /** 按当前文件格式覆盖写入条目，条目之间及文件末尾均保留分隔符。 */
+    private void writeFile(Path file, List<String> entries) {
+        String content = String.join(ENTRY_DELIMITER, entries);
+        if (!entries.isEmpty()) {
+            content += ENTRY_DELIMITER;
         }
         try {
-            Files.writeString(file, entireContent, StandardCharsets.UTF_8);
+            Files.writeString(file, content, StandardCharsets.UTF_8);
         } catch (IOException e) {
-            throw new RuntimeException(e);
+            throw new RuntimeException("写入记忆文件失败: " + file, e);
         }
-
     }
 
     /**
-     * 将指定分类下的记忆条目列表渲染为 Markdown 格式的文本块。
+     * 在两个分类中执行大小写不敏感的只读搜索。
      *
-     * <p>输出格式为：一个二级标题（如 {@code ## User Memory}），后跟若干无序列表项。
-     * 对于包含换行符的多行条目，会将 {@code \n} 替换为 {@code \n }（换行+空格），
-     * 利用 Markdown 的惰性续行规则，确保续行仍然属于同一个列表项，
-     * 而不会被渲染为独立的正文段落。
-     *
-     * <p>示例输出：
-     * <pre>{@code
-     * ## User Memory
-     *
-     * - 用户偏好暗色终端主题
-     * - 主要使用 Java 21 开发
-     * - 多行条目：
-     *  第一行内容，
-     *  第二行内容（仍属于同一列表项）
-     * }</pre>
-     *
-     * @param category 记忆分类名称（如 "user"、"memory"），
-     *                 首字母将被大写后用于生成标题
-     * @param entries  该分类下的记忆条目列表，每个条目可包含换行符以表达多行内容
-     * @return 渲染后的 Markdown 文本；若 {@code entries} 为空，则返回空字符串
-     */
-    private String renderBlock(String category, List<String> entries) {
-        if(entries.isEmpty()) {
-            return "";
-        }
-        //TODO: 扩展，问问大模型能不能直接传递md文件
-        //不为空，开始拼接
-        StringBuilder sb = new StringBuilder();
-        sb.append("## ").append(firstUpper(category)).append(" Memory\n\n");
-
-        for (String entry : entries) {
-            //惰性续行规则，确保续行仍然属于同一个列表项
-            sb.append("- ").append(entry.replace("\n" ,"\n ")).append("\n");
-        }
-
-        return sb.toString();
-    }
-
-    /**
-     * 查询记忆：在内存按<b>字符串</b>中查找
-     * <p>
-     *     {@link #searchEntries(String, List)}方法的上游调用者
-     * </p>
-     * @param query
-     * @param limit
-     * @return 大小限制性截取的结果
+     * <p>搜索不会改变条目顺序，也不会触发持久化。</p>
      */
     public List<String> searchByQuery(String query, int limit) {
-        lock.writeLock().lock();
+        lock.readLock().lock();
         try {
-            List<String> memoryHits = searchEntries(query, memoryEntries);
-            List<String> userHits = searchEntries(query, userEntries);
-            // 命中的条目刷新 LRU，搜索本身是"正在使用"的信号
-            memoryHits.forEach(e -> touchEntry(memoryUsageOrder, e));
-            userHits.forEach(e -> touchEntry(userUsageOrder, e));
-
-            List<String> all = new ArrayList<>();
-            all.addAll(memoryHits);
-            all.addAll(userHits);
-            return all.stream().limit(limit).toList();
+            List<String> results = new ArrayList<>();
+            results.addAll(searchEntries(query, memoryEntries));
+            results.addAll(searchEntries(query, userEntries));
+            return results.stream().limit(Math.max(0, limit)).toList();
         } finally {
-            lock.writeLock().unlock();
+            lock.readLock().unlock();
         }
-
     }
 
-    /**
-     * 查询记忆：按照{@code category}查找
-     *
-     * <p>{@link #searchEntries(String, List)}方法的上游调用者</p>
-     * @param category user还是memory
-     * @param limit
-     * @return 记忆entries {@code List<String>}
-     */
+    /** 按分类返回条目，保留持久化文件中的原始顺序。 */
     public List<String> searchByCategory(String category, int limit) {
         lock.readLock().lock();
         try {
-
-            List<String> result = new ArrayList<>("user".equals(category)
-                    ? searchEntries(category,userEntries)
-                    : searchEntries(category, memoryEntries));
-
-            return result.stream()
-                    .limit(limit)
-                    .toList();
-        }
-        finally {
+            List<String> entries = entriesFor(normalizeCategory(category));
+            return entries.stream().limit(Math.max(0, limit)).toList();
+        } finally {
             lock.readLock().unlock();
         }
     }
 
     /**
-     * 简单的删除记忆
-     * <p>内置写锁，将entries同步到磁盘中</p>
-     * @param category user/memory类型
-     * @param content 删除的内容，{@code contains(contenr)}函数匹配
-     * @return 布尔类型变量，ture会同时写入到磁盘
+     * 删除唯一包含指定子串的条目。
+     *
+     * <p>没有匹配或存在多个匹配时不修改任何状态，避免模糊指令误删记忆。</p>
      */
-    public boolean deleteByContent(String category,String content) {
+    public MemoryMutationResult deleteByContent(String category, String content) {
+        String normalizedCategory = normalizeCategory(category);
         lock.writeLock().lock();
         try {
-            List<String> entries = "user".equals(category)?userEntries:memoryEntries;
-            Path filePath = "user".equals(category)?userFile:memoryFile;
-            Map<String, Long> usageOrder = getUsageOrder(category);
-            boolean b = entries.removeIf(entry -> entry.contains(content));
-            if (b){
-                usageOrder.keySet().removeIf(key -> key.contains(content));
-                sortByUsageOrder(entries, usageOrder);
-                writeFile(filePath,entries);//同步到磁盘
-                // 更新 Markdown 快照
-                systemPromptSnapshot.put(category, renderBlock(category, entries));
+            List<String> current = entriesFor(normalizedCategory);
+            List<Integer> matches = matchingIndexes(current, content);
+            if (matches.isEmpty()) {
+                return result(false, MemoryMutationStatus.NOT_FOUND, normalizedCategory, current,
+                        "没有找到包含指定子串的记忆，原数据未修改。");
             }
-            return b;
-        }finally {
-            lock.writeLock().unlock();
-        }
-
-    }
-
-
-    /**
-     * <b>修改记忆</b>：
-     * 根据内容匹配，替换指定分类下的第一条记忆条目。
-     *
-     * <p>遍历该分类的所有记忆条目，找到第一个包含 {@code oldContent} 的条目，
-     * 将其整体替换为 {@code newContent}，并立即同步到磁盘。
-     * 找到匹配项后不再继续遍历，直接返回 {@code true}。
-     *
-     * <p>使用写锁保证并发安全。
-     *
-     * @param category   记忆分类，{@code "user"} 表示用户记忆，其他表示通用记忆
-     * @param oldContent 用于匹配的旧内容子串（大小写敏感）
-     * @param newContent 替换后的新内容（将完整替换原条目，而非局部替换）
-     * @return {@code true} 表示找到并替换成功；{@code false} 表示未找到匹配项
-     */
-    public boolean replaceByContent(String category, String oldContent, String newContent) {
-        lock.writeLock().lock();
-        try {
-            List<String> entries = "user".equals(category) ? userEntries : memoryEntries;
-            Path filePath = "user".equals(category) ? userFile : memoryFile;
-            Map<String, Long> usageOrder = getUsageOrder(category);
-//            //从头到位遍历
-//            boolean replaced = false;
-//            for (int i = 0; i < entries.size(); i++) {
-//                if (entries.get(i).contains(oldContent)) {
-//                    entries.set(i, newContent);
-//                    replaced = true;
-//                }
-//            }
-//
-//            if (replaced) {
-//                writeFile(filePath, entries); // 同步到磁盘
-//            }
-//            return replaced;
-
-            // 找到就替换并返回，不继续遍历
-            for (int i = 0; i < entries.size(); i++) {
-                if (entries.get(i).contains(oldContent)) {
-                    String oldEntry = entries.get(i);
-                    entries.set(i, newContent);
-                    usageOrder.remove(oldEntry);
-                    touchEntry(usageOrder, newContent);
-                    sortByUsageOrder(entries, usageOrder);
-                    writeFile(filePath, entries);
-                    // 更新 Markdown 快照
-                    systemPromptSnapshot.put(category, renderBlock(category, entries));
-                    return true;  // 找到就替换并返回，不继续遍历
-                }
+            if (matches.size() > 1) {
+                return result(false, MemoryMutationStatus.AMBIGUOUS_MATCH, normalizedCategory, current,
+                        "指定子串匹配到多个条目，请使用更精确的子串后重试，原数据未修改。");
             }
-            return false;
+
+            List<String> candidate = new ArrayList<>(current);
+            candidate.remove((int) matches.getFirst());
+            persist(normalizedCategory, candidate);
+            return result(true, MemoryMutationStatus.REMOVED, normalizedCategory, candidate,
+                    "记忆已删除。");
         } finally {
             lock.writeLock().unlock();
         }
     }
 
     /**
-     * 获取markdown格式的记忆快照
-     * <p>提取存储在{@link  #systemPromptSnapshot}中的文本块</p>
-     * @return markdown格式字符串
+     * 整体替换唯一包含指定子串的条目。
+     *
+     * <p>替换后超出容量时拒绝变更。若磁盘文件已被手工编辑到超限状态，则允许
+     * 严格降低总占用的替换，以便逐步整理恢复。</p>
      */
+    public MemoryMutationResult replaceByContent(String category, String oldContent, String newContent) {
+        String normalizedCategory = normalizeCategory(category);
+        lock.writeLock().lock();
+        try {
+            List<String> current = entriesFor(normalizedCategory);
+            String scanResult = scanContent(newContent);
+            if (scanResult != null) {
+                logger.warn("记忆替换被安全检查阻止: {}", scanResult);
+                return result(false, MemoryMutationStatus.SECURITY_BLOCKED, normalizedCategory, current,
+                        "新内容未通过安全检查，原数据未修改：" + scanResult);
+            }
+
+            List<Integer> matches = matchingIndexes(current, oldContent);
+            if (matches.isEmpty()) {
+                return result(false, MemoryMutationStatus.NOT_FOUND, normalizedCategory, current,
+                        "没有找到包含指定子串的记忆，原数据未修改。");
+            }
+            if (matches.size() > 1) {
+                return result(false, MemoryMutationStatus.AMBIGUOUS_MATCH, normalizedCategory, current,
+                        "指定子串匹配到多个条目，请使用更精确的子串后重试，原数据未修改。");
+            }
+
+            int matchedIndex = matches.getFirst();
+            if (current.get(matchedIndex).equals(newContent)) {
+                return result(false, MemoryMutationStatus.DUPLICATE, normalizedCategory, current,
+                        "替换内容与原条目完全相同，无需修改。");
+            }
+            if (current.stream().anyMatch(newContent::equals)) {
+                return result(false, MemoryMutationStatus.DUPLICATE, normalizedCategory, current,
+                        "替换内容已作为另一条记忆存在，原数据未修改。");
+            }
+
+            List<String> candidate = new ArrayList<>(current);
+            candidate.set(matchedIndex, newContent);
+            int currentUsage = calculateUsage(current);
+            int candidateUsage = calculateUsage(candidate);
+            int limit = limitFor(normalizedCategory);
+            boolean reducesExistingOverflow = currentUsage > limit && candidateUsage < currentUsage;
+            if (candidateUsage > limit && !reducesExistingOverflow) {
+                return capacityExceeded(normalizedCategory, current, candidateUsage);
+            }
+
+            persist(normalizedCategory, candidate);
+            return result(true, MemoryMutationStatus.REPLACED, normalizedCategory, candidate,
+                    "记忆已替换。");
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /** 返回当前两类记忆渲染后的 Markdown 快照。 */
     public String getSystemPromptSnapshot() {
-        StringBuilder sb = new StringBuilder();
-        String memory = systemPromptSnapshot.get("memory");
-        String user = systemPromptSnapshot.get("user");
-        if (memory != null && !memory.isEmpty()) {
-            sb.append(memory);
+        lock.readLock().lock();
+        try {
+            StringBuilder snapshot = new StringBuilder();
+            String memory = systemPromptSnapshot.get("memory");
+            String user = systemPromptSnapshot.get("user");
+            if (memory != null && !memory.isEmpty()) {
+                snapshot.append(memory);
+            }
+            if (user != null && !user.isEmpty()) {
+                snapshot.append(user);
+            }
+            return snapshot.toString();
+        } finally {
+            lock.readLock().unlock();
         }
-        if (user != null && !user.isEmpty()) {
-            sb.append(user);
-        }
-        return sb.toString();
     }
 
-    /**
-     * 添加通用记忆
-     * <p>本质{@link #addEntry(String, String, int)}的封装 </p>
-     *
-     */
-    public boolean addMemory(String content) {
-        return addEntry(content, "memory",MEMORY_CHAR_LIMIT);
+    /** 添加通用长期记忆。 */
+    public MemoryMutationResult addMemory(String content) {
+        return addEntry(content, "memory");
     }
 
-    /**
-     * 添加用户记忆
-     * <p>本质{@link #addEntry(String, String, int)}的封装 </p>
-     */
-    public boolean addUser(String content) {
-        return addEntry(content,"user",USER_CHAR_LIMIT);
+    /** 添加用户偏好和用户信息。 */
+    public MemoryMutationResult addUser(String content) {
+        return addEntry(content, "user");
     }
 
-    /**
-     * 添加记忆到磁盘
-     * <p>包括：</p>
-     * <ul>
-     *     <li>安全扫描</li>
-     *     <li>删除重复记忆，相似记忆</li>
-     *     <li>{@code user/memoryEntries}添加新的记忆</li>
-     *     <li>使用了{@code writeLock 写锁}保证线程安全</li>
-     * </ul>
-     * <p>底层调用{@link #writeFile(Path, List)}写入磁盘</p>
-     * @param content 内容
-     * @param category 范围user/memory
-     * @param charLimit 最大字符数限制
-     * @return 成功true反之false
-     */
-    private boolean addEntry(String content, String category, int charLimit) {
-        String scanResult = scanContent(content);
-        if (scanResult != null) {
-            logger.warn("Blocked memory entry: {}", scanResult);
-            return false;
-        }
-
+    /** 追加一条记忆；完全重复或容量不足时保持文件、缓存和快照不变。 */
+    private MemoryMutationResult addEntry(String content, String category) {
         lock.writeLock().lock();
         try {
-            List<String> entries = "user".equals(category) ? userEntries : memoryEntries;
-            Path file = "user".equals(category) ? userFile : memoryFile;
-            Map<String, Long> usageOrder = getUsageOrder(category);
-
-            // 删除相似的记忆项
-            List<String> removedSimilar = entries.stream()
-                    .filter(e -> isSimilar(e, content))
-                    .toList();
-            entries.removeAll(removedSimilar);
-            removedSimilar.forEach(usageOrder::remove);
-
-            // 添加新的记忆项
-            entries.add(content);
-            touchEntry(usageOrder, content);
-
-            // 确保不超出字符限制
-            List<String> pruned = pruneEntries(entries, usageOrder, charLimit);
-
-            if ("user".equals(category)) {
-                userEntries = pruned;
-            } else {
-                memoryEntries = pruned;
+            List<String> current = entriesFor(category);
+            String scanResult = scanContent(content);
+            if (scanResult != null) {
+                logger.warn("记忆写入被安全检查阻止: {}", scanResult);
+                return result(false, MemoryMutationStatus.SECURITY_BLOCKED, category, current,
+                        "内容未通过安全检查，原数据未修改：" + scanResult);
+            }
+            if (current.contains(content)) {
+                return result(false, MemoryMutationStatus.DUPLICATE, category, current,
+                        "完全相同的记忆已经存在，无需重复保存。");
             }
 
-            // 按 LRU 顺序排序后持久化，保证重启后淘汰顺序延续
-            sortByUsageOrder(pruned, usageOrder);
-            writeFile(file, pruned);
+            List<String> candidate = new ArrayList<>(current);
+            candidate.add(content);
+            int candidateUsage = calculateUsage(candidate);
+            if (candidateUsage > limitFor(category)) {
+                return capacityExceeded(category, current, candidateUsage);
+            }
 
-            // 更新 Markdown 快照
-            systemPromptSnapshot.put(category, renderBlock(category, pruned));
-
-            logger.debug("添加 {} entry内容: {}", category,
+            persist(category, candidate);
+            logger.debug("已添加 {} 记忆: {}", category,
                     content.substring(0, Math.min(50, content.length())));
-            return true;
-
+            return result(true, MemoryMutationStatus.ADDED, category, candidate,
+                    "记忆已保存。");
         } finally {
             lock.writeLock().unlock();
         }
     }
 
-
-    /**
-     * 根据<b>总字符数</b>限制裁剪记忆条目列表
-     * <p>按 LRU 删除最近最少使用的条目，直到总字符数不超过限制</p>
-     *
-     * @param entries
-     * @param usageOrder 条目最近使用序（值越小越旧）
-     * @param charLimit
-     * @return 裁剪后的记忆条目列表
-     */
-    private List<String> pruneEntries(List<String> entries, Map<String, Long> usageOrder, int charLimit) {
-        int sumChars = entries.stream().mapToInt(String::length).sum();
-        if (sumChars <= charLimit) {
-            return entries;
-        }else {
-            // 超过限制，按 LRU 删除最旧访问项，直到总字符数不超过限制
-            List<String> pruned = new ArrayList<>(entries);
-            while (sumChars > charLimit && !pruned.isEmpty()) {
-                int lruIndex = 0;
-                long minUsage = Long.MAX_VALUE;
-                for (int i = 0; i < pruned.size(); i++) {
-                    String candidate = pruned.get(i);
-                    long usage = usageOrder.getOrDefault(candidate, Long.MIN_VALUE);
-                    if (usage < minUsage) {
-                        minUsage = usage;
-                        lruIndex = i;
-                    }
-                }
-                String removed = pruned.remove(lruIndex);
-                usageOrder.remove(removed);
-                sumChars -= removed.length();
-            }
-            return pruned;
+    /** 写盘成功后再切换内存列表并更新提示词快照。调用方必须持有写锁。 */
+    private void persist(String category, List<String> candidate) {
+        Path file = fileFor(category);
+        writeFile(file, candidate);
+        List<String> committed = new ArrayList<>(candidate);
+        if ("user".equals(category)) {
+            userEntries = committed;
+        } else {
+            memoryEntries = committed;
         }
+        updateSnapshot(category, committed);
     }
 
-    private Map<String, Long> getUsageOrder(String category) {
-        return "user".equals(category) ? userUsageOrder : memoryUsageOrder;
+    /** 构造容量不足结果，说明本次写入没有生效以及下一步整理方式。 */
+    private MemoryMutationResult capacityExceeded(String category, List<String> current, int attemptedUsage) {
+        int limit = limitFor(category);
+        String message = "本次写入没有生效：写入后需要 " + attemptedUsage + " 个字符，当前分类上限为 "
+                + limit + "。请先根据 currentEntries 调用 memory_replace 合并条目，或调用 memory_delete "
+                + "删除过期内容，然后重试 memory_save。";
+        return result(false, MemoryMutationStatus.CAPACITY_EXCEEDED, category, current, message);
     }
 
-    private void touchEntry(Map<String, Long> usageOrder, String entry) {
-        usageOrder.put(entry, ++usageClock);
+    /** 根据当前条目构造统一结果，其中字符占用包含每个持久化分隔符。 */
+    private MemoryMutationResult result(boolean success, MemoryMutationStatus status, String category,
+                                        List<String> entries, String message) {
+        return new MemoryMutationResult(
+                success,
+                status,
+                category,
+                calculateUsage(entries),
+                limitFor(category),
+                entries,
+                message
+        );
     }
 
-    private void initializeRecencyFromOrder(List<String> entries, Map<String, Long> usageOrder) {
-        usageOrder.clear();
+    /** 计算与磁盘文件实际格式一致的字符占用。 */
+    private int calculateUsage(List<String> entries) {
+        return entries.stream().mapToInt(String::length).sum()
+                + entries.size() * ENTRY_DELIMITER.length();
+    }
+
+    private List<Integer> matchingIndexes(List<String> entries, String substring) {
+        List<Integer> matches = new ArrayList<>();
+        for (int i = 0; i < entries.size(); i++) {
+            if (entries.get(i).contains(substring)) {
+                matches.add(i);
+            }
+        }
+        return matches;
+    }
+
+    private List<String> entriesFor(String category) {
+        return "user".equals(category) ? userEntries : memoryEntries;
+    }
+
+    private Path fileFor(String category) {
+        return "user".equals(category) ? userFile : memoryFile;
+    }
+
+    private int limitFor(String category) {
+        return "user".equals(category) ? USER_CHAR_LIMIT : MEMORY_CHAR_LIMIT;
+    }
+
+    private String normalizeCategory(String category) {
+        return "user".equals(category) ? "user" : "memory";
+    }
+
+    private void updateSnapshot(String category, List<String> entries) {
+        systemPromptSnapshot.put(category, renderBlock(category, entries));
+    }
+
+    /** 将指定分类的条目渲染成注入系统提示词的 Markdown 列表。 */
+    private String renderBlock(String category, List<String> entries) {
+        if (entries.isEmpty()) {
+            return "";
+        }
+        StringBuilder block = new StringBuilder();
+        block.append("## ").append(firstUpper(category)).append(" Memory\n\n");
         for (String entry : entries) {
-            touchEntry(usageOrder, entry);
+            block.append("- ").append(entry.replace("\n", "\n ")).append("\n");
         }
+        return block.toString();
     }
 
-    private void sortByUsageOrder(List<String> entries, Map<String, Long> usageOrder) {
-        entries.sort(Comparator.comparingLong(
-                e -> usageOrder.getOrDefault(e, Long.MIN_VALUE)));
-    }
-
-    /**
-     * 安全扫描
-     * <p>依据黑名单{@link #INVISIBLE_CHARS}和{@link #THREAT_PATTERNS}进行<b>逐字符</b>匹配和<b>正则表达式</b>匹配</p>
-     */
+    /** 扫描会进入系统提示词的内容，阻止常见注入和凭据外传模式。 */
     private String scanContent(String content) {
-        // Check invisible unicode characters
-        for (char c : content.toCharArray()) {
-            if (INVISIBLE_CHARS.contains(c)) {
-                return String.format("Blocked: content contains invisible unicode character U+%04X (possible injection).", (int) c);
+        for (char character : content.toCharArray()) {
+            if (INVISIBLE_CHARS.contains(character)) {
+                return String.format("Blocked: content contains invisible unicode character U+%04X.",
+                        (int) character);
             }
         }
-
-        // Check threat patterns
         for (Pattern pattern : THREAT_PATTERNS) {
             Matcher matcher = pattern.matcher(content);
             if (matcher.find()) {
-                return String.format("Blocked: content matches threat pattern '%s'. Memory entries are injected into the system prompt and must not contain injection or exfiltration payloads.", pattern.pattern());
+                return String.format("Blocked: content matches threat pattern '%s'.", pattern.pattern());
             }
         }
-
         return null;
     }
 
-    /**
-     * 大小写不敏感地查找
-     * <p>查找含有query的entires，直接使用的{@code  contains(String)}方法</p>
-     * @param query 要查找的字符串
-     * @param entries memoryEntries或userEntries等记忆模块
-     * @return 含有query的entries列表
-     */
+    /** 大小写不敏感地返回包含查询文本的条目。 */
     private List<String> searchEntries(String query, List<String> entries) {
-        if(entries.isEmpty()) {
-            return new ArrayList<>();
+        if (entries.isEmpty()) {
+            return List.of();
         }
-        String queryLowerCase = query.toLowerCase();
-
-        //entries是否含有query字符串
+        String lowerCaseQuery = query.toLowerCase();
         return entries.stream()
-                .filter(e -> e.toLowerCase().contains(queryLowerCase))
+                .filter(entry -> entry.toLowerCase().contains(lowerCaseQuery))
                 .toList();
     }
 
-    /**
-     * 判断是否相似
-     */
-    private boolean isSimilar(String a, String b) {
-        // 简单的相似性检查
-        if (a.equalsIgnoreCase(b)) return true;
-        if (a.length() > 20 && b.length() > 20) {
-            return a.substring(0, 20).equalsIgnoreCase(b.substring(0, 20));
+    private String firstUpper(String value) {
+        if (value == null || value.isEmpty()) {
+            return value;
         }
-        return false;
+        return value.substring(0, 1).toUpperCase() + value.substring(1);
     }
-
-    /**
-     * 首字母大写
-     * @param str
-     * @return
-     */
-    private String firstUpper(String str) {
-        if(str == null || str.isEmpty()) {
-            return str;
-        }
-        return str.substring(0, 1).toUpperCase() + str.substring(1);
-    }
-
-
 }

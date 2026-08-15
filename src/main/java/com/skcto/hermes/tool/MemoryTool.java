@@ -1,5 +1,6 @@
 package com.skcto.hermes.tool;
 
+import com.skcto.hermes.bean.MemoryMutationResult;
 import com.skcto.hermes.bean.ToolEntry;
 import com.skcto.hermes.manager.MemoryManager;
 import org.slf4j.Logger;
@@ -46,7 +47,7 @@ public class MemoryTool {
                 .name("memory_save")
                 .toolset("memory")
                 .schema(Map.of(
-                        "description", "保存持久化记忆。category='memory' 用于环境/学习信息，'user' 用于用户偏好。",
+                        "description", "保存持久化记忆。容量不足时不会自动淘汰旧记忆；请根据返回的 currentEntries 先合并或删除，再重试保存。category='memory' 用于环境/学习信息，'user' 用于用户偏好。",
                         "parameters", Map.of(
                                 "type", "object",
                                 "properties", Map.of(
@@ -125,7 +126,7 @@ public class MemoryTool {
                 .name("memory_delete")
                 .toolset("memory")
                 .schema(Map.of(
-                        "description", "按子串匹配删除记忆条目",
+                        "description", "删除唯一包含指定子串的记忆条目；没有匹配或匹配到多条时不会删除。",
                         "parameters", Map.of(
                                 "type", "object",
                                 "properties", Map.of(
@@ -151,7 +152,7 @@ public class MemoryTool {
                 .name("memory_replace")
                 .toolset("memory")
                 .schema(Map.of(
-                        "description", "按子串匹配替换记忆条目",
+                        "description", "整体替换唯一包含指定子串的记忆条目；匹配歧义或替换后超限时不会修改。",
                         "parameters", Map.of(
                                 "type", "object",
                                 "properties", Map.of(
@@ -183,16 +184,25 @@ public class MemoryTool {
      * 保存记忆到 MEMORY.md 或 USER.md。
      *
      * @param args 包含 category（分类）和 content（内容）
-     * @return 格式化结果：
+     * @return 结构化变更结果；失败时包含状态、容量和当前条目：
      * <pre>{@code
      * {
-     *   "success": true,
-     *   "category": "user",
-     *   "content_preview": "用户偏好暗色主题..."
+     *   "success": false,
+     *   "status": "CAPACITY_EXCEEDED",
+     *   "category": "memory",
+     *   "usedChars": 2100,
+     *   "limitChars": 2200,
+     *   "currentEntries": ["现有条目"],
+     *   "message": "本次写入没有生效……"
      * }
      * }</pre>
      */
     private static String saveMemory(Map<String, Object> args) {
+        return saveMemory(args, memoryManager);
+    }
+
+    /** 使用指定管理器执行保存，便于测试隔离和复用结构化结果。 */
+    static String saveMemory(Map<String, Object> args, MemoryManager manager) {
         String category = (String) args.get("category");
         String content = (String) args.get("content");
 
@@ -202,19 +212,10 @@ public class MemoryTool {
         }
 
         try {
-            boolean success = "user".equals(category)
-                    ? memoryManager.addUser(content)
-                    : memoryManager.addMemory(content);
-
-            if (!success) {
-                return ToolRegistry.toolError("保存失败（可能被安全检查拦截）");
-            }
-
-            return ToolRegistry.toolResult(Map.of(
-                    "success", true,
-                    "category", category,
-                    "content_preview", content.substring(0, Math.min(100, content.length()))
-            ));
+            MemoryMutationResult result = "user".equals(category)
+                    ? manager.addUser(content)
+                    : manager.addMemory(content);
+            return ToolRegistry.toolResult(result);
 
         } catch (Exception e) {
             logger.error("保存记忆失败: {}", e.getMessage(), e);
@@ -300,16 +301,22 @@ public class MemoryTool {
      * 按子串匹配删除记忆条目。
      *
      * @param args 包含 category（分类）和 substring（匹配子串）
-     * @return 格式化结果：
+     * @return 结构化变更结果，可区分成功、未找到和匹配歧义：
      * <pre>{@code
      * {
-     *   "success": true,
+     *   "success": false,
+     *   "status": "AMBIGUOUS_MATCH",
      *   "category": "user",
-     *   "substring": "暗色主题"
+     *   "currentEntries": ["偏好暗色主题", "终端使用暗色主题"]
      * }
      * }</pre>
      */
     private static String deleteMemory(Map<String, Object> args) {
+        return deleteMemory(args, memoryManager);
+    }
+
+    /** 使用指定管理器执行删除，返回可区分未找到和匹配歧义的结构化结果。 */
+    static String deleteMemory(Map<String, Object> args, MemoryManager manager) {
         String category = (String) args.get("category");
         String substring = (String) args.get("substring");
 
@@ -319,13 +326,7 @@ public class MemoryTool {
         }
 
         try {
-            boolean deleted = memoryManager.deleteByContent(category, substring);
-
-            return ToolRegistry.toolResult(Map.of(
-                    "success", deleted,
-                    "category", category,
-                    "substring", substring
-            ));
+            return ToolRegistry.toolResult(manager.deleteByContent(category, substring));
 
         } catch (Exception e) {
             logger.error("删除记忆失败: {}", e.getMessage(), e);
@@ -337,16 +338,22 @@ public class MemoryTool {
      * 按子串匹配替换记忆条目。
      *
      * @param args 包含 category（分类）、old_substring（匹配子串）、new_content（新内容）
-     * @return 格式化结果：
+     * @return 结构化变更结果；容量不足时不会修改原条目：
      * <pre>{@code
      * {
-     *   "success": true,
+     *   "success": false,
+     *   "status": "CAPACITY_EXCEEDED",
      *   "category": "memory",
-     *   "old_substring": "旧内容"
+     *   "currentEntries": ["旧内容"]
      * }
      * }</pre>
      */
     private static String replaceMemory(Map<String, Object> args) {
+        return replaceMemory(args, memoryManager);
+    }
+
+    /** 使用指定管理器执行替换，并在容量失败时返回可操作的整理提示。 */
+    static String replaceMemory(Map<String, Object> args, MemoryManager manager) {
         String category = (String) args.get("category");
         String oldSubstring = (String) args.get("old_substring");
         String newContent = (String) args.get("new_content");
@@ -361,13 +368,7 @@ public class MemoryTool {
         }
 
         try {
-            boolean replaced = memoryManager.replaceByContent(category, oldSubstring, newContent);
-
-            return ToolRegistry.toolResult(Map.of(
-                    "success", replaced,
-                    "category", category,
-                    "old_substring", oldSubstring
-            ));
+            return ToolRegistry.toolResult(manager.replaceByContent(category, oldSubstring, newContent));
 
         } catch (Exception e) {
             logger.error("替换记忆失败: {}", e.getMessage(), e);

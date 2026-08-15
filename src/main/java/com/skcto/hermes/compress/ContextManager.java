@@ -49,6 +49,7 @@ public class ContextManager {
     private final TokenEstimator estimator;
     private final TurnGrouper turnGrouper;
     private final CheckpointSummarizer summarizer;
+    private final CheckpointQualityValidator qualityValidator = new CheckpointQualityValidator();
     private final int contextWindow;
     private final int maxOutputTokens;
     private final int safetyTokens;
@@ -157,7 +158,7 @@ public class ContextManager {
                 try {
                     ContextCheckpoint candidate = summarizer.summarize(
                             checkpoint == null ? null : checkpoint.copy(), copyMessages(source), coveredThrough, digest);
-                    if (isValidCandidate(candidate, coveredThrough, digest)
+                    if (isValidCandidate(candidate, coveredThrough, digest, source)
                             && before.equals(fingerprint(source))) {
                         candidate.setEstimatedTokens(estimator.estimateText(candidate.toContextBlock()));
                         List<ModelMessage> candidateRequest = buildRequest(
@@ -220,6 +221,47 @@ public class ContextManager {
         this.checkpoint = checkpoint == null ? null : checkpoint.copy();
     }
 
+    /**
+     * 根据权威 transcript 校验并恢复已持久化的 checkpoint。
+     *
+     * 无效的派生状态会被丢弃，但不会修改任何原始消息。
+     *
+     * @param candidate Session 中持久化的 checkpoint
+     * @param canonicalTranscript 用于验证覆盖边界的完整权威会话
+     * @return checkpoint 有效且成功恢复时返回 {@code true}
+     */
+    public synchronized boolean restoreCheckpoint(
+            ContextCheckpoint candidate,
+            List<ModelMessage> canonicalTranscript) {
+        if (candidate == null) {
+            checkpoint = null;
+            return false;
+        }
+        String coveredThrough = candidate.getCoveredThroughMessageId();
+        if (candidate.getSchemaVersion() != ContextCheckpoint.CURRENT_SCHEMA_VERSION
+                || coveredThrough == null
+                || coveredThrough.isBlank()
+                || candidate.getSourceDigest() == null
+                || candidate.getSourceDigest().isBlank()
+                || !candidate.hasContent()) {
+            checkpoint = null;
+            return false;
+        }
+
+        List<ConversationTurn> turns = turnGrouper.group(copyNonSystem(canonicalTranscript));
+        boolean validBoundary = turns.stream().anyMatch(turn ->
+                turn.isCompleted()
+                        && turn.isProtocolValid()
+                        && coveredThrough.equals(turn.getLastMessageId()));
+        if (!validBoundary) {
+            checkpoint = null;
+            return false;
+        }
+
+        checkpoint = candidate.copy();
+        return true;
+    }
+
     private List<ConversationTurn> eligibleTurns(List<ConversationTurn> turns, int protectedCount) {
         int completedCount = (int) turns.stream().filter(ConversationTurn::isCompleted).count();
         int eligibleCount = Math.max(0, completedCount - protectedCount);
@@ -262,13 +304,21 @@ public class ContextManager {
         return request;
     }
 
-    private boolean isValidCandidate(ContextCheckpoint candidate, String coveredThrough, String digest) {
+    /**
+     * 校验候选的版本、覆盖边界、来源摘要、推进性和结构化质量。
+     *
+     * <p>该方法只判断候选能否进入下一阶段；调用方还会重新验证源消息未被修改，
+     * 并确认装配后的请求满足硬 Token 预算，之后才原子替换当前 checkpoint。</p>
+     */
+    private boolean isValidCandidate(ContextCheckpoint candidate, String coveredThrough, String digest,
+                                     List<ModelMessage> newlyCoveredMessages) {
         return candidate != null
                 && candidate.getSchemaVersion() == ContextCheckpoint.CURRENT_SCHEMA_VERSION
                 && coveredThrough.equals(candidate.getCoveredThroughMessageId())
                 && (checkpoint == null || !coveredThrough.equals(checkpoint.getCoveredThroughMessageId()))
                 && digest.equals(candidate.getSourceDigest())
-                && candidate.hasContent();
+                && candidate.hasContent()
+                && qualityValidator.isAcceptable(candidate, checkpoint, newlyCoveredMessages);
     }
 
     private int oldestCompletedTurnIndex(List<ConversationTurn> turns) {

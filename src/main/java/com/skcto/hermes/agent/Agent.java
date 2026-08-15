@@ -14,6 +14,7 @@ import com.skcto.hermes.extract.KnowledgeExtractor;
 import com.skcto.hermes.http.ModelClient;
 import com.skcto.hermes.manager.MemoryManager;
 import com.skcto.hermes.manager.SessionManager;
+import com.skcto.hermes.manager.SessionOpenMode;
 import com.skcto.hermes.manager.SkillManager;
 import com.skcto.hermes.tool.ToolRegistry;
 import org.slf4j.Logger;
@@ -38,7 +39,9 @@ import static org.slf4j.LoggerFactory.getLogger;
  *   <li>维护 {@code conversationHistory}，保证上下文连续性</li>
  *   <li>组织模型调用与工具分发，驱动”模型-工具-模型”循环</li>
  *   <li>将已注册工具转换为 LLM 可识别的函数定义列表</li>
- *   <li>会话结束时触发轨迹收集与知识提取（自进化）</li>
+ *   <li>按完整 turn 边界提交或回滚会话，避免恢复到半条工具协议链</li>
+ *   <li>通过 {@link ContextManager} 构造非破坏性的有限上下文视图</li>
+ *   <li>会话结束时触发轨迹收集，并只登记待审核学习候选</li>
  * </ul>
  *
  * <h3>初始化流程</h3>
@@ -74,7 +77,7 @@ public class Agent {
     private final HermesConfig config;
     private final ModelClient modelClient;
 
-    /** 工具注册表（饿汉式单例，类加载时已自动注册 FileTool + MemoryTool） */
+    /** 工具注册表（饿汉式单例，类加载时完成内置工具注册） */
     private final ToolRegistry toolRegistry = ToolRegistry.getInstance();
     /** 缓存的工具定义列表，构造时构建一次，后续请求复用 */
     private final List<Map<String, Object>> toolDefinitions;
@@ -89,9 +92,14 @@ public class Agent {
 
     private TrajectoryCollector trajectoryCollector;
     private KnowledgeExtractor knowledgeExtractor;
-    private final SessionManager sessionManager = new SessionManager(Constants.getHermesHome());
+    /** 严格 Session 生命周期和 SQLite 持久化门面。 */
+    private final SessionManager sessionManager;
+    /** 当前 Agent 绑定的可恢复 Session 聚合。 */
+    private Session currentSession;
+    /** 最近一次完整提交的 transcript，用于失败时丢弃未完成 turn。 */
+    private final List<ModelMessage> lastCommittedHistory = new ArrayList<>();
 
-    // Non-destructive context management
+    /** 只压缩模型请求视图、不删除权威 transcript 的上下文管理器。 */
     private final ContextManager contextManager;
 
     /** 当前平台标识，影响 system prompt 中的平台提示 */
@@ -100,22 +108,86 @@ public class Agent {
     /**
      * 构造 Agent 实例。
      *
-     * <p>{@link ToolRegistry} 在类加载时已完成工具注册，此处直接构建工具定义，
-     * 再初始化学习组件（轨迹收集、知识提取）。</p>
+     * <p>默认生成新的 Session ID，并按 {@link SessionOpenMode#NEW} 打开会话；随后恢复
+     * 运行状态、构建工具定义并初始化轨迹收集和候选提取组件。</p>
+     *
+     * @param config Agent、模型和上下文管理配置
      */
     public Agent(HermesConfig config) {
+        this(config, new SessionManager(Constants.getHermesHome()), generateSessionId(), SessionOpenMode.NEW);
+    }
+
+    private Agent(
+            HermesConfig config,
+            SessionManager sessionManager,
+            String sessionId,
+            SessionOpenMode openMode) {
         this.config = config;
         this.modelClient = new ModelClient(config);
         this.toolDefinitions = buildToolsDefinition();
         this.maxToolRounds = config.getMaxTurns();
-
+        this.sessionManager = Objects.requireNonNull(sessionManager, "sessionManager");
         this.contextManager = new ContextManager(config);
+        this.sessionId = Objects.requireNonNull(sessionId, "sessionId");
+        this.currentSession = sessionManager.openSession(sessionId, openMode);
+        restoreSessionState(currentSession, openMode);
+        initializeLearningComponent();
+    }
 
-        this.sessionId = "cli"
+    /**
+     * 使用自动生成的 ID 创建新的 CLI 会话。
+     *
+     * @param config Agent 运行配置
+     * @return 已绑定新 Session 的 Agent
+     */
+    public static Agent startNew(HermesConfig config) {
+        return new Agent(config);
+    }
+
+    /**
+     * 严格恢复一个已经持久化的会话。
+     *
+     * @param config Agent 运行配置
+     * @param sessionId 已存在的 Session ID
+     * @return 恢复 transcript 和有效 checkpoint 后的 Agent
+     * @throws com.skcto.hermes.manager.SessionOpenException Session 不存在或不可读取
+     */
+    public static Agent resume(HermesConfig config, String sessionId) {
+        return new Agent(
+                config,
+                new SessionManager(Constants.getHermesHome()),
+                sessionId,
+                SessionOpenMode.RESUME);
+    }
+
+    /**
+     * 使用显式会话管理器和 ID 创建新会话，主要用于嵌入式入口和测试。
+     *
+     * @param config Agent 运行配置
+     * @param sessionManager 会话管理门面
+     * @param sessionId 新 Session ID
+     * @return 已绑定新 Session 的 Agent
+     */
+    public static Agent startNew(HermesConfig config, SessionManager sessionManager, String sessionId) {
+        return new Agent(config, sessionManager, sessionId, SessionOpenMode.NEW);
+    }
+
+    /**
+     * 使用显式会话管理器严格恢复会话，主要用于嵌入式入口和测试。
+     *
+     * @param config Agent 运行配置
+     * @param sessionManager 会话管理门面
+     * @param sessionId 已存在的 Session ID
+     * @return 恢复后的 Agent
+     */
+    public static Agent resume(HermesConfig config, SessionManager sessionManager, String sessionId) {
+        return new Agent(config, sessionManager, sessionId, SessionOpenMode.RESUME);
+    }
+
+    private static String generateSessionId() {
+        return "cli"
                 + Long.toString(System.currentTimeMillis(), 36)
                 + Long.toString(ThreadLocalRandom.current().nextLong(36 * 36), 36);
-
-        initializeLearningComponent();
     }
 
     /** 设置当前平台标识，影响 system prompt 中的平台提示 */
@@ -126,6 +198,12 @@ public class Agent {
     /** 设置自定义 sessionId（用于飞书等多平台场景，每个用户独立会话） */
     public void setSessionId(String sessionId) {
         this.sessionId = sessionId;
+        this.currentSession = sessionManager.getSession(sessionId);
+    }
+
+    /** @return 当前 Agent 绑定的 Session ID */
+    public String getSessionId() {
+        return sessionId;
     }
 
 
@@ -173,7 +251,7 @@ public class Agent {
         printBanner();
 
         BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
-        conversationHistory.add(ModelMessage.system(buildSystemPrompt()));
+        ensureCurrentSystemPrompt();
 
         boolean completed = true;
         while (true) {
@@ -219,10 +297,7 @@ public class Agent {
      * @return 最终回复文本，超时/异常返回 null
      */
     public String processUserMessage(String input) {
-        // 确保对话历史以 system prompt 开头（飞书等非 CLI 场景自动注入）
-        if (conversationHistory.isEmpty() || !"system".equals(conversationHistory.get(0).getRole())) {
-            conversationHistory.add(0, ModelMessage.system(buildSystemPrompt()));
-        }
+        ensureCurrentSystemPrompt();
 
         conversationHistory.add(ModelMessage.user(input));
 
@@ -247,21 +322,22 @@ public class Agent {
                         conversationHistory.add(ModelMessage.tool(result, toolCall.getId()));
                     }
                 } else {
-                    persistSession();
+                    commitCompletedTurn();
                     return assistentMessage.getContent();
                 }
 
             } catch (ContextWindowExceededException e) {
                 logger.warn("Context exceeds model budget: {}", e.getMessage());
-                persistSession();
+                rollbackIncompleteTurn();
                 return "Unable to continue because the model context budget was exceeded: " + e.getMessage();
             } catch (IOException e) {
+                rollbackIncompleteTurn();
                 throw new RuntimeException(e);
             }
         }
 
         logger.warn("工具调用已达最大轮次 {}，强制终止当前对话", maxToolRounds);
-        persistSession();
+        rollbackIncompleteTurn();
         return null;
     }
 
@@ -294,26 +370,48 @@ public class Agent {
         trajectoryCollector.startSession(sessionId,config.getCurrentModel());
     }
 
-    /**
-     * 将当前对话历史写入磁盘，防止数据丢失。
-     *
-     * <p>每轮对话结束后调用，遍历 {@link #conversationHistory} 提取消息
-     * 写入 {@link Session}，通过 {@link SessionManager} 持久化。</p>
-     */
+    /** 把最近一次完整提交的 transcript 与当前 checkpoint 持久化。 */
     private void persistSession(){
-        Session session = sessionManager.getSession(sessionId);
+        persistTranscript(lastCommittedHistory);
+    }
 
-        session.replaceTranscript(conversationHistory);
-        session.setCheckpoint(contextManager.getCheckpoint());
-        sessionManager.saveSession(session);
+    /**
+     * 将当前完整 turn 提升为新的恢复边界，然后原子保存 Session 及搜索投影。
+     */
+    private void commitCompletedTurn() {
+        lastCommittedHistory.clear();
+        lastCommittedHistory.addAll(copyMessages(conversationHistory));
+        persistSession();
+    }
 
+    /**
+     * 模型、工具或预算失败时丢弃活动 turn，恢复到最近一次完整提交的消息序列。
+     */
+    private void rollbackIncompleteTurn() {
+        conversationHistory.clear();
+        conversationHistory.addAll(copyMessages(lastCommittedHistory));
+        persistSession();
+    }
+
+    /**
+     * 同步 Session 聚合中的 transcript 与 checkpoint，并交给 SQLite 事务保存。
+     *
+     * @param transcript 已确认可以作为恢复边界的消息副本
+     */
+    private void persistTranscript(List<ModelMessage> transcript) {
+        currentSession.replaceTranscript(transcript);
+        currentSession.setCheckpoint(contextManager.getCheckpoint());
+        if (!sessionManager.saveSession(currentSession)) {
+            logger.warn("Session {} could not be persisted", sessionId);
+        }
     }
 
     /**
      * 结束当前会话，触发轨迹收集与知识提取。
      *
      * <p>将对话历史写入 {@link TrajectoryCollector}，若正常结束（非异常退出）
-     * 则调用 {@link KnowledgeExtractor#onSessionEnd} 提取洞察和记忆。</p>
+     * 则调用 {@link KnowledgeExtractor#onSessionEnd} 提取洞察，并登记待审核候选。
+     * 候选不会在此处自动写入正式 Memory 或安装为 Skill。</p>
      *
      * @param completed true 表示正常结束，触发知识提取；false 表示异常退出
      */
@@ -332,17 +430,81 @@ public class Agent {
             if (!extractionResult.getMemoriesSaved().isEmpty()){
                 logger.info("保存的记忆: {}", extractionResult.getMemoriesSaved());
             }
+            if (!extractionResult.getLearningCandidateIds().isEmpty()) {
+                logger.info("已登记待审核学习候选（未自动生效）: {}", extractionResult.getLearningCandidateIds());
+            }
             if(extractionResult.hasSkillCandidate()){
                 String skillCandidate = extractionResult.getSkillCandidate();
                 logger.info("技能候选: {}", skillCandidate);
-//                processUserMessage("利用tool帮我根据这个内容创建skill"+ skillCandidate);
-                skillPersisting(skillCandidate);
             }
 
         }
 
         persistSession();
         trajectoryCollector.shutdown();
+    }
+
+    /**
+     * 从 Session 恢复 transcript，并仅在版本和 turn 边界有效时恢复 checkpoint。
+     *
+     * <p>system prompt 每次按当前配置重建，不直接复用历史 system 消息；恢复完成后的
+     * 消息副本同时作为失败回滚基线。</p>
+     */
+    private void restoreSessionState(Session session, SessionOpenMode openMode) {
+        conversationHistory.clear();
+        conversationHistory.add(ModelMessage.system(buildSystemPrompt()));
+        if (openMode == SessionOpenMode.RESUME) {
+            for (ModelMessage message : session.getTranscript()) {
+                if (message == null || "system".equalsIgnoreCase(message.getRole())) continue;
+                message.ensureMetadata();
+                conversationHistory.add(message.copy());
+            }
+
+            ContextCheckpoint persisted = session.getCheckpoint();
+            if (persisted != null && !contextManager.restoreCheckpoint(persisted, conversationHistory)) {
+                logger.warn(
+                        "Ignoring invalid checkpoint while resuming session {} at message {}",
+                        sessionId,
+                        persisted.getCoveredThroughMessageId());
+            }
+        }
+        lastCommittedHistory.clear();
+        lastCommittedHistory.addAll(copyMessages(conversationHistory));
+    }
+
+    /** 确保历史首项是按当前配置重新生成的唯一 system prompt。 */
+    private void ensureCurrentSystemPrompt() {
+        ModelMessage current = ModelMessage.system(buildSystemPrompt());
+        if (conversationHistory.isEmpty()) {
+            conversationHistory.add(current);
+            return;
+        }
+        if ("system".equalsIgnoreCase(conversationHistory.get(0).getRole())) {
+            conversationHistory.set(0, current);
+        } else {
+            conversationHistory.add(0, current);
+        }
+    }
+
+    /** 深复制消息列表，避免持久化、压缩和运行历史共享可变消息对象。 */
+    private List<ModelMessage> copyMessages(List<ModelMessage> source) {
+        List<ModelMessage> copy = new ArrayList<>();
+        for (ModelMessage message : source) {
+            if (message != null) copy.add(message.copy());
+        }
+        return copy;
+    }
+
+    List<ModelMessage> getConversationHistorySnapshot() {
+        return copyMessages(conversationHistory);
+    }
+
+    ContextCheckpoint getCheckpointSnapshot() {
+        return contextManager.getCheckpoint();
+    }
+
+    void shutdownForTest() {
+        if (trajectoryCollector != null) trajectoryCollector.shutdown();
     }
 
     /**

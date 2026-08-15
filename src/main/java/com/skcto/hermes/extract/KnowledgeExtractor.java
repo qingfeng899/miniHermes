@@ -5,6 +5,7 @@ import com.skcto.hermes.bean.ModelMessage;
 import com.skcto.hermes.config.HermesConfig;
 import com.skcto.hermes.http.ModelClient;
 import com.skcto.hermes.manager.MemoryManager;
+import com.skcto.hermes.manager.LearningCandidateManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -18,13 +19,13 @@ import java.util.Optional;
  * <p>负责在会话结束后对对话内容进行二次分析，主要做三件事：</p>
  * <ol>
  *     <li>提取可复用的洞察信息，结果见 {@link ExtractionResult#getInsights()}</li>
- *     <li>判断哪些洞察值得沉淀到长期记忆，写入逻辑交给 {@link MemoryManager#addMemory(String)}</li>
- *     <li>尝试从对话中归纳出可复用的技能模式，最终回填到 {@link ExtractionResult#setSkillCandidate(String)}</li>
+ *     <li>判断哪些洞察值得进入长期记忆审核队列，但不直接写入生效记忆</li>
+ *     <li>尝试从对话中归纳可复用技能，并登记为待审核候选</li>
  * </ol>
  *
- * <p>这个类的核心目标不是“直接回答用户”，而是把一次会话中有价值的内容
- * 结构化下来，供后续会话复用。模型调用通过 {@link ModelClient#chatCompletion(List, List, boolean)}
- * 完成，输入消息类型使用 {@link ModelMessage} 表达。</p>
+ * <p>这个类的核心目标不是“直接回答用户”，而是提出可审计的学习建议。所有自动结果
+ * 都先进入 {@link LearningCandidateManager} 管理的 {@code PENDING} 队列，不会直接进入
+ * system prompt，也不会自动创建 Skill。</p>
  */
 public class KnowledgeExtractor {
     /** 日志对象，用于记录提取过程中的异常和关键信息。 */
@@ -53,12 +54,10 @@ public class KnowledgeExtractor {
             "注意"
     );
 
-    /** 负责把洞察写入记忆层，具体实现见 {@link MemoryManager#addMemory(String)}。 */
-    private final MemoryManager memoryManager;
-    /** 当前 Hermes 的运行配置。 */
-    private final HermesConfig hermesConfig;
     /** 用于向大模型发起提取请求的客户端，*/
     private final ModelClient modelClient;
+    /** 负责候选去重、证据记录和 PENDING 状态持久化，不提供自动批准入口。 */
+    private final LearningCandidateManager candidateManager;
 
     /** 是否启用会话结束后的自动提取。 */
     private final boolean autoExtractEnabled = true;
@@ -70,13 +69,12 @@ public class KnowledgeExtractor {
     /**
      * 创建知识提取器。
      *
-     * @param memoryManager 记忆管理器
+     * @param memoryManager 为兼容旧构造调用保留；自动提取不再直接写入正式记忆
      * @param hermesConfig 运行配置
      */
     public KnowledgeExtractor(MemoryManager memoryManager, HermesConfig hermesConfig) {
-        this.memoryManager = memoryManager;
-        this.hermesConfig = hermesConfig;
         this.modelClient = new ModelClient(hermesConfig);
+        this.candidateManager = new LearningCandidateManager();
     }
 
 
@@ -87,8 +85,8 @@ public class KnowledgeExtractor {
      * 整个提取流程分三步：</p>
      * <ol>
      *     <li>调用 {@link #extractInsights(List)} 让模型从对话中提炼洞察</li>
-     *     <li>逐个判断洞察是否值得写入长期记忆，通过 {@link MemoryManager#addMemory(String)} 保存</li>
-     *     <li>调用 {@link #extractSkillPattern(List)} 尝试归纳可复用技能</li>
+     *     <li>粗筛洞察，并登记带来源证据的 {@code MEMORY/PENDING} 候选</li>
+     *     <li>调用 {@link #extractSkillPattern(List)} 归纳流程，并登记 {@code SKILL/PENDING} 候选</li>
      * </ol>
      *
      * <p>前置条件：自动提取已开启（{@link #autoExtractEnabled}），
@@ -96,7 +94,7 @@ public class KnowledgeExtractor {
      *
      * @param sessionId 会话唯一标识
      * @param messages  当前会话的全部消息（{@link ModelMessage} 列表）
-     * @return 提取结果，包含洞察列表、已保存记忆和技能候选
+     * @return 提取结果，包含洞察、技能候选预览和已登记的候选 ID
      */
     public ExtractionResult onSessionEnd(String sessionId ,List<ModelMessage> messages) {
         // 前置检查：自动提取关闭或消息数不足时，直接返回空结果
@@ -120,17 +118,34 @@ public class KnowledgeExtractor {
         List<String> insights = extractInsights(messages);
         result.setInsights(insights);
 
-        // 第二步：逐条检查洞察是否值得写入长期记忆
+        List<String> evidenceMessageIds = messages.stream()
+                .filter(message -> message != null && message.getMessageId() != null)
+                .map(ModelMessage::getMessageId)
+                .toList();
+
+        // 第二步：只登记候选，不自动改变长期记忆
         for (String insight : insights) {
             if (shouldSaveToMemory(insight)) {
-                memoryManager.addMemory(insight);
-                result.addMemorySaved(insight);
+                try {
+                    String candidateId = candidateManager.stage("MEMORY", insight, sessionId, evidenceMessageIds);
+                    result.addLearningCandidateId(candidateId);
+                } catch (Exception e) {
+                    logger.warn("登记记忆候选失败，不影响主会话: {}", e.getMessage());
+                }
             }
         }
 
         // 第三步：尝试从对话中归纳可复用的技能模式
         Optional<String> skill = extractSkillPattern(messages);
-        skill.ifPresent(result::setSkillCandidate);
+        skill.ifPresent(candidate -> {
+            result.setSkillCandidate(candidate);
+            try {
+                result.addLearningCandidateId(candidateManager.stage(
+                        "SKILL", candidate, sessionId, evidenceMessageIds));
+            } catch (Exception e) {
+                logger.warn("登记技能候选失败，不影响主会话: {}", e.getMessage());
+            }
+        });
 
         return result;
     }
@@ -162,7 +177,9 @@ public class KnowledgeExtractor {
         //构建技能提取提示词
         String prompt = buildSkillExtractionPrompt(formatConversation);
         String response = callExtractionModel(prompt);
-        return Optional.of(response);
+        return Optional.ofNullable(response)
+                .map(String::trim)
+                .filter(value -> value.length() > 100);
 
 
     }
@@ -198,7 +215,7 @@ public class KnowledgeExtractor {
      *         逐一比对，命中任意关键词即认为有记忆价值</li>
      * </ol>
      *
-     * <p>命中的洞察最终通过 {@link MemoryManager#addMemory(String)} 写入长期记忆。</p>
+     * <p>命中的洞察只生成待审核候选，不会直接写入正式长期记忆。</p>
      *
      * @param insight 洞察文本
      * @return {@code true} 表示应该保存到长期记忆

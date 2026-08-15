@@ -39,4 +39,9 @@ build/
 .DS_Store
 /config.yaml
 /.skhermes/
-/docs/
+/docs/*
+!/docs/interview/
+!/docs/interview/*.md
+!/docs/会话恢复与SQLite全文检索设计.md
+!/docs/上下文摘要质量与评测设计.md
+!/docs/长期记忆与自进化重设计.md

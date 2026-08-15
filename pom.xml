@@ -21,6 +21,7 @@
         <logback.version>1.5.6</logback.version>
         <snakeyaml.version>2.2</snakeyaml.version>
         <picocli.version>4.7.5</picocli.version>
+        <sqlite.jdbc.version>3.53.1.0</sqlite.jdbc.version>
     </properties>
 
   <dependencies>
@@ -62,6 +63,12 @@
         <groupId>com.fasterxml.jackson.datatype</groupId>
         <artifactId>jackson-datatype-jsr310</artifactId>
         <version>${jackson.version}</version>
+      </dependency>
+      <!-- Durable local session storage and FTS5 search -->
+      <dependency>
+        <groupId>org.xerial</groupId>
+        <artifactId>sqlite-jdbc</artifactId>
+        <version>${sqlite.jdbc.version}</version>
       </dependency>
       <!-- HTTP Client -->
       <dependency>

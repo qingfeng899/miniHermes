@@ -35,6 +35,8 @@ final class CompressionService implements CheckpointSummarizer {
 
     private final ModelClient modelClient;
     private final int maxSummaryTokens;
+    /** 在模型摘要之外确定性保留不能被改写的路径、URL 和版本号。 */
+    private final CriticalArtifactExtractor artifactExtractor = new CriticalArtifactExtractor();
 
     /**
      * 创建生产摘要服务。
@@ -80,6 +82,7 @@ final class CompressionService implements CheckpointSummarizer {
         checkpoint.setCoveredThroughMessageId(coveredThroughMessageId);
         checkpoint.setSourceDigest(sourceDigest);
         checkpoint.setCreatedAt(System.currentTimeMillis());
+        checkpoint.setCriticalArtifacts(artifactExtractor.extract(previous, newlyCoveredMessages));
         if (!checkpoint.hasContent()) {
             throw new IllegalStateException("Compression model returned a checkpoint without conversation state");
         }
@@ -111,6 +114,7 @@ final class CompressionService implements CheckpointSummarizer {
         return compress(text);
     }
 
+    /** 兼容裸 JSON 和 Markdown JSON 围栏，并反序列化为尚未提交的候选对象。 */
     private ContextCheckpoint parseCheckpoint(String response) throws Exception {
         String cleaned = response.trim();
         if (cleaned.startsWith("```")) {
@@ -124,6 +128,9 @@ final class CompressionService implements CheckpointSummarizer {
         return MAPPER.treeToValue(root, ContextCheckpoint.class);
     }
 
+    /**
+     * 构造只允许“总结、不执行”的结构化提取提示词，并保留工具调用协议字段。
+     */
     private String buildCheckpointPrompt(ContextCheckpoint previous, List<ModelMessage> messages) throws Exception {
         StringBuilder conversation = new StringBuilder();
         for (ModelMessage message : messages) {
@@ -145,6 +152,7 @@ final class CompressionService implements CheckpointSummarizer {
                 JSON 字段必须为：goal(string), facts(string[]), decisions(string[]), constraints(string[]),
                 completedActions(string[]), openQuestions(string[]), userPreferences(string[]), importantToolResults(string[])。
                 对未知字段使用空字符串或空数组，不得猜测。
+                路径、URL 和版本号会由程序确定性提取；语义字段中若引用它们，必须保持原文，不能改写。
 
                 旧 checkpoint：
                 """ + previousJson + "\n\n新增对话：\n" + conversation;
